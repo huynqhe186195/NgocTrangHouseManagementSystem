@@ -4,13 +4,19 @@ using System.Net;
 using System.Text.Encodings.Web;
 using System.Threading.Tasks;
 using BuildingManagement;
+using BuildingManagement.HttpApi.Invoices;
+using BuildingManagement.HttpApi.Reports;
+using BuildingManagement.Invoices;
+using BuildingManagement.Reports;
 using BuildingManagement.Samples;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization.Infrastructure;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.Authorization;
+using Microsoft.AspNetCore.Mvc.ActionConstraints;
 using Microsoft.AspNetCore.Mvc.Infrastructure;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
@@ -66,7 +72,44 @@ public sealed class BuildingManagementExplicitHttpAuthorization_Tests
     }
 
     [Fact]
-    public async Task APIHTTP02_Anonymous_Explicit_Get_Is_Challenged_With_401()
+    public async Task APIHTTP02_Phase3_Exposes_Only_Get_Read_Routes()
+    {
+        using var host = await CreateIsolatedHostAsync();
+
+        var actions = host.Services
+            .GetRequiredService<IActionDescriptorCollectionProvider>()
+            .ActionDescriptors.Items
+            .OfType<ControllerActionDescriptor>()
+            .Where(x => x.ControllerTypeInfo.Assembly ==
+                        typeof(BuildingManagementHttpApiModule).Assembly)
+            .Where(x => x.ControllerTypeInfo.AsType() == typeof(InvoiceReadController) ||
+                        x.ControllerTypeInfo.AsType() == typeof(ReportController))
+            .ToArray();
+
+        Assert.Equal(4, actions.Length);
+        Assert.Equal(
+            new[]
+            {
+                "api/invoices",
+                "api/invoices/{id:guid}",
+                "api/reports/contract-status",
+                "api/reports/occupancy"
+            },
+            actions.Select(x => x.AttributeRouteInfo?.Template)
+                .OrderBy(x => x, StringComparer.Ordinal)
+                .ToArray());
+        Assert.All(actions, action =>
+        {
+            var methods = (action.ActionConstraints ?? Array.Empty<IActionConstraintMetadata>())
+                .OfType<HttpMethodActionConstraint>()
+                .SelectMany(x => x.HttpMethods)
+                .ToArray();
+            Assert.Equal(new[] { "GET" }, methods);
+        });
+    }
+
+    [Fact]
+    public async Task APIHTTP03_Anonymous_Explicit_Get_Is_Challenged_With_401()
     {
         using var host = await CreateIsolatedHostAsync();
         using var client = host.GetTestClient();

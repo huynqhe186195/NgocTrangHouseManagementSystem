@@ -10,6 +10,7 @@ using BuildingManagement.Floors;
 using BuildingManagement.RentalAccounts;
 using BuildingManagement.Rooms;
 using BuildingManagement.Tenants;
+using Volo.Abp;
 using Volo.Abp.Authorization;
 using Volo.Abp.Domain.Repositories;
 using Volo.Abp.Users;
@@ -141,7 +142,30 @@ public sealed class RentalAccountMobileScopeSqlite_Tests
 
             Assert.Equal(fixture.AccountA, result.Account.Id);
             Assert.Null(result.ActiveContract);
+            Assert.Null(result.CurrentUser.TenantId);
+            Assert.Null(result.CurrentUser.DisplayName);
             Assert.Empty(result.Members);
+        });
+    }
+
+    [Fact]
+    public async Task RACCOUNT05B_Mismatched_Mapped_Tenant_Is_Denied_For_Selected_Active_Contract()
+    {
+        var fixture = await SeedAsync();
+        await WithUnitOfWorkAsync(async () =>
+        {
+            var link = await _accountUsers.GetAsync(fixture.AccountUserA);
+            link.Update(fixture.TenantB, RentalAccountAccessRole.PrimaryTenant);
+            await _accountUsers.UpdateAsync(link, autoSave: true);
+        });
+
+        var service = CreateService(out var currentUser);
+        await WithUnitOfWorkAsync(async () =>
+        {
+            currentUser.Set(fixture.UserA);
+
+            await Assert.ThrowsAsync<AbpAuthorizationException>(
+                () => service.GetMeAsync());
         });
     }
 
@@ -164,6 +188,100 @@ public sealed class RentalAccountMobileScopeSqlite_Tests
             Assert.NotEqual(forgedAccountId, result.Account.Id);
             Assert.NotEqual(forgedRoomId, result.ActiveContract?.Room.Id);
             Assert.DoesNotContain(result.Members, x => x.TenantId == forgedTenantId);
+        });
+    }
+
+    [Fact]
+    public async Task RACCOUNT07_User_With_Multiple_Accounts_Must_Select_Explicitly()
+    {
+        var fixture = await SeedAsync();
+        await WithUnitOfWorkAsync(async () =>
+        {
+            await _accountUsers.InsertAsync(new RentalAccountUser(
+                Guid.NewGuid(), fixture.AccountB, fixture.UserA, fixture.TenantB,
+                RentalAccountAccessRole.MemberTenant));
+        });
+
+        var service = CreateService(out var currentUser);
+        await WithUnitOfWorkAsync(async () =>
+        {
+            currentUser.Set(fixture.UserA);
+
+            var accounts = await service.GetAccountsAsync();
+
+            Assert.Equal(new[] { fixture.AccountA, fixture.AccountB }.OrderBy(x => x),
+                accounts.Select(x => x.Id).OrderBy(x => x));
+            Assert.All(accounts, account =>
+            {
+                Assert.NotNull(account.AccountNumber);
+                Assert.NotNull(account.DisplayName);
+            });
+            await Assert.ThrowsAsync<BusinessException>(() => service.GetMeAsync());
+        });
+    }
+
+    [Fact]
+    public async Task RACCOUNT08_Selected_Account_Is_Resolved_Only_From_Exact_Active_Link()
+    {
+        var fixture = await SeedAsync();
+        var service = CreateService(out var currentUser);
+        await WithUnitOfWorkAsync(async () =>
+        {
+            currentUser.Set(fixture.UserA);
+
+            var selected = await service.GetAccountAsync(fixture.AccountA);
+            Assert.Equal(fixture.AccountA, selected.Account.Id);
+            Assert.Equal(fixture.ContractA, selected.ActiveContract?.Id);
+
+            await Assert.ThrowsAsync<AbpAuthorizationException>(
+                () => service.GetAccountAsync(fixture.AccountB));
+            await Assert.ThrowsAsync<AbpAuthorizationException>(
+                () => service.GetAccountAsync(Guid.NewGuid()));
+        });
+    }
+
+    [Fact]
+    public async Task RACCOUNT09_Account_List_Excludes_Revoked_Link_And_Inactive_Account()
+    {
+        var fixture = await SeedAsync();
+        await WithUnitOfWorkAsync(async () =>
+        {
+            var revoked = await _accountUsers.GetAsync(fixture.AccountUserA);
+            revoked.Revoke(new DateTime(2026, 11, 22, 12, 0, 0, DateTimeKind.Utc));
+            await _accountUsers.UpdateAsync(revoked, autoSave: true);
+
+            var inactiveAccount = await _accounts.GetAsync(fixture.AccountB);
+            inactiveAccount.Deactivate();
+            await _accounts.UpdateAsync(inactiveAccount, autoSave: true);
+        });
+
+        var service = CreateService(out var currentUser);
+        await WithUnitOfWorkAsync(async () =>
+        {
+            currentUser.Set(fixture.UserA);
+            Assert.Empty(await service.GetAccountsAsync());
+        });
+    }
+
+    [Fact]
+    public async Task RACCOUNT10_GetMe_Uses_Only_Active_Accounts_For_Ambiguity()
+    {
+        var fixture = await SeedAsync();
+        await WithUnitOfWorkAsync(async () =>
+        {
+            await _accountUsers.InsertAsync(new RentalAccountUser(
+                Guid.NewGuid(), fixture.AccountB, fixture.UserA, fixture.TenantB,
+                RentalAccountAccessRole.MemberTenant));
+            var account = await _accounts.GetAsync(fixture.AccountB);
+            account.Deactivate();
+            await _accounts.UpdateAsync(account, autoSave: true);
+        });
+
+        var service = CreateService(out var currentUser);
+        await WithUnitOfWorkAsync(async () =>
+        {
+            currentUser.Set(fixture.UserA);
+            Assert.Equal(fixture.AccountA, (await service.GetMeAsync()).Account.Id);
         });
     }
 

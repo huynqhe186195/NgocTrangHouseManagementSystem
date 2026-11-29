@@ -17,6 +17,8 @@ class AppSession extends ChangeNotifier {
   TokenSet? _tokens;
   ApplicationConfiguration? _configuration;
   TenantMobileOverview? _tenantOverview;
+  List<TenantMobileAccountSummary> _tenantAccounts = const [];
+  String? _selectedTenantAccountId;
   ApiException? _lastError;
   ApiException? _tenantAccountError;
   bool _busy = false;
@@ -31,6 +33,8 @@ class AppSession extends ChangeNotifier {
   Map<String, bool> get grantedPolicies =>
       _configuration?.grantedPolicies ?? const <String, bool>{};
   TenantMobileOverview? get tenantOverview => _tenantOverview;
+  List<TenantMobileAccountSummary> get tenantAccounts => _tenantAccounts;
+  String? get selectedTenantAccountId => _selectedTenantAccountId;
   ApiException? get lastError => _lastError;
   ApiException? get tenantAccountError => _tenantAccountError;
   bool get busy => _busy;
@@ -57,8 +61,7 @@ class AppSession extends ChangeNotifier {
     _expiryTimer = null;
     _tokens = null;
     _configuration = null;
-    _tenantOverview = null;
-    _tenantAccountError = null;
+    _clearTenantState();
     _busy = true;
     _lastError = null;
     _authRepository.clearSession();
@@ -82,11 +85,9 @@ class AppSession extends ChangeNotifier {
         );
       }
       _configuration = configuration;
-      // Only tenant users should call the tenant self-service endpoint. Operators
-      // authenticate through their configuration and must not lose their session
-      // because they have no rental-account association.
+      // Only Tenant users should call the tenant self-service endpoints.
       if (resolveRole(configuration.user!, hasPermission) == AppRole.tenant) {
-        await _loadTenantAccount(
+        await _loadTenantAccounts(
           authGeneration: generation,
           clearTransportOnUnauthorized: false,
         );
@@ -95,8 +96,7 @@ class AppSession extends ChangeNotifier {
       if (!_isCurrentAuth(generation)) return;
       _tokens = null;
       _configuration = null;
-      _tenantOverview = null;
-      _tenantAccountError = null;
+      _clearTenantState();
       _authRepository.clearSession();
       final normalized = _asApiException(error);
       _lastError = normalized;
@@ -109,15 +109,31 @@ class AppSession extends ChangeNotifier {
     }
   }
 
+  /// Refreshes the linked-account list and the selected overview if applicable.
   Future<void> loadTenantAccount() async {
-    final authGeneration = _authGeneration;
-    await _loadTenantAccount(
-      authGeneration: authGeneration,
+    await _loadTenantAccounts(
+      authGeneration: _authGeneration,
       clearTransportOnUnauthorized: true,
     );
   }
 
-  Future<void> _loadTenantAccount({
+  Future<void> selectTenantAccount(String accountId) async {
+    final authGeneration = _authGeneration;
+    if (!_isCurrentAuth(authGeneration) ||
+        _tokens == null ||
+        user == null ||
+        !_tenantAccounts.any((account) => account.id == accountId)) {
+      return;
+    }
+    await _loadSelectedTenantAccount(
+      accountId: accountId,
+      authGeneration: authGeneration,
+      tenantGeneration: ++_tenantGeneration,
+      clearTransportOnUnauthorized: true,
+    );
+  }
+
+  Future<void> _loadTenantAccounts({
     required int authGeneration,
     required bool clearTransportOnUnauthorized,
   }) async {
@@ -133,28 +149,128 @@ class AppSession extends ChangeNotifier {
     if (_tokens == null || user == null) return;
 
     final tenantGeneration = ++_tenantGeneration;
+    final previousSelection = _selectedTenantAccountId;
+    _tenantAccountBusy = true;
+    _tenantAccountError = null;
+    // Never leave details from an old selection visible while refreshing scope.
+    _tenantOverview = null;
+    _selectedTenantAccountId = null;
+    _notify();
+    try {
+      final accounts = await _tenantAccountRepository.getAccounts();
+      if (!_isCurrentTenant(authGeneration, tenantGeneration)) return;
+      _tenantAccounts = accounts;
+      final selected = accounts.where(
+        (account) => account.id == previousSelection,
+      );
+      final accountToLoad = selected.isNotEmpty
+          ? selected.first
+          : accounts.length == 1
+          ? accounts.single
+          : null;
+      if (accountToLoad != null) {
+        final accountId = accountToLoad.id;
+        _selectedTenantAccountId = accountId;
+        final overview = await _tenantAccountRepository.getAccount(accountId);
+        if (overview.currentUser.identityUserId != user?.id) {
+          throw const ApiException(
+            message: 'Máy chủ trả về phạm vi không thuộc tài khoản đang đăng nhập.',
+            code: 'Common:RentalAccountIdentityMismatch',
+          );
+        }
+        if (_isCurrentTenant(authGeneration, tenantGeneration)) {
+          _tenantOverview = overview;
+        }
+      }
+    } on ApiException catch (error) {
+      if (!_isCurrentTenant(authGeneration, tenantGeneration)) return;
+      _tenantOverview = null;
+      _selectedTenantAccountId = null;
+      if (error.isForbidden || error.isNotFound) {
+        _tenantAccounts = const [];
+        _tenantAccountError = error;
+        return;
+      }
+      if (error.isUnauthorized) {
+        _clearSessionState(clearTransport: clearTransportOnUnauthorized);
+      } else {
+        // An unexpected payload or identity binding failure invalidates the
+        // entire tenant scope; do not retain account numbers from it.
+        _tenantAccounts = const [];
+      }
+      rethrow;
+    } catch (error, stackTrace) {
+      if (!_isCurrentTenant(authGeneration, tenantGeneration)) return;
+      _tenantOverview = null;
+      _selectedTenantAccountId = null;
+      _tenantAccounts = const [];
+      _clearSessionState(clearTransport: clearTransportOnUnauthorized);
+      final normalized = _asApiException(error);
+      Error.throwWithStackTrace(normalized, stackTrace);
+    } finally {
+      if (_isCurrentTenant(authGeneration, tenantGeneration)) {
+        _tenantAccountBusy = false;
+        _notify();
+      }
+    }
+  }
+
+  Future<void> _loadSelectedTenantAccount({
+    required String accountId,
+    required int authGeneration,
+    required int tenantGeneration,
+    required bool clearTransportOnUnauthorized,
+  }) async {
+    if (!_isCurrentAuth(authGeneration)) return;
+    if (_tokens?.isExpired == true) {
+      _clearSessionState(clearTransport: clearTransportOnUnauthorized);
+      throw const ApiException(
+        message: 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.',
+        statusCode: 401,
+        code: 'Auth:TokenExpired',
+      );
+    }
+    if (_tokens == null || user == null) return;
+
+    _tenantOverview = null;
+    _selectedTenantAccountId = accountId;
     _tenantAccountBusy = true;
     _tenantAccountError = null;
     _notify();
     try {
-      final overview = await _tenantAccountRepository.getMe();
+      final overview = await _tenantAccountRepository.getAccount(accountId);
+      if (overview.currentUser.identityUserId != user?.id) {
+        throw const ApiException(
+          message: 'Máy chủ trả về phạm vi không thuộc tài khoản đang đăng nhập.',
+          code: 'Common:RentalAccountIdentityMismatch',
+        );
+      }
       if (_isCurrentTenant(authGeneration, tenantGeneration)) {
         _tenantOverview = overview;
       }
     } on ApiException catch (error) {
       if (!_isCurrentTenant(authGeneration, tenantGeneration)) return;
       _tenantOverview = null;
-      if (error.isForbidden) {
+      _selectedTenantAccountId = null;
+      if (error.isForbidden || error.isNotFound) {
+        _tenantAccounts = _tenantAccounts
+            .where((account) => account.id != accountId)
+            .toList(growable: false);
         _tenantAccountError = error;
         return;
       }
       if (error.isUnauthorized) {
         _clearSessionState(clearTransport: clearTransportOnUnauthorized);
+      } else {
+        // An unexpected payload or identity binding failure invalidates the
+        // entire tenant scope; do not retain account numbers from it.
+        _tenantAccounts = const [];
       }
       rethrow;
     } catch (error, stackTrace) {
       if (!_isCurrentTenant(authGeneration, tenantGeneration)) return;
       _tenantOverview = null;
+      _selectedTenantAccountId = null;
       _clearSessionState(clearTransport: clearTransportOnUnauthorized);
       final normalized = _asApiException(error);
       Error.throwWithStackTrace(normalized, stackTrace);
@@ -197,12 +313,18 @@ class AppSession extends ChangeNotifier {
     _expiryTimer = null;
     _tokens = null;
     _configuration = null;
-    _tenantOverview = null;
+    _clearTenantState();
     _lastError = null;
-    _tenantAccountError = null;
     _busy = false;
-    _tenantAccountBusy = false;
     if (clearTransport) _authRepository.clearSession();
+  }
+
+  void _clearTenantState() {
+    _tenantOverview = null;
+    _tenantAccounts = const [];
+    _selectedTenantAccountId = null;
+    _tenantAccountError = null;
+    _tenantAccountBusy = false;
   }
 
   bool _isCurrentAuth(int generation) =>

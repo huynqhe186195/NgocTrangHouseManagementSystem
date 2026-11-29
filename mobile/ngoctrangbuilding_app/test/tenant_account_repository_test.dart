@@ -60,6 +60,119 @@ void main() {
     },
   );
 
+  test('parses multi-account summaries without PII fields', () async {
+    final repository = TenantAccountRepository((path) async {
+      expect(path, '/api/mobile/rental-account');
+      return <dynamic>[
+        <String, dynamic>{
+          'id': 'account-1',
+          'accountNumber': 'RA-001',
+          'displayName': 'Phòng 301',
+        },
+        <String, dynamic>{
+          'id': 'account-2',
+          'accountNumber': 'RA-002',
+          'displayName': 'Phòng 502',
+        },
+      ];
+    });
+
+    final accounts = await repository.getAccounts();
+
+    expect(accounts.map((account) => account.id), <String>[
+      'account-1',
+      'account-2',
+    ]);
+    expect(accounts.last.displayName, 'Phòng 502');
+  });
+
+  test('rejects empty account summary identities', () async {
+    final repository = TenantAccountRepository(
+      (_) async => <dynamic>[
+        <String, dynamic>{
+          'id': '',
+          'accountNumber': 'RA-001',
+          'displayName': 'Phòng 301',
+        },
+      ],
+    );
+
+    await expectLater(repository.getAccounts(), throwsA(isA<ApiException>()));
+  });
+
+  test('rejects duplicate account summary identities', () async {
+    final repository = TenantAccountRepository(
+      (_) async => <dynamic>[
+        <String, dynamic>{
+          'id': 'account-1',
+          'accountNumber': 'RA-001',
+          'displayName': 'Phòng 301',
+        },
+        <String, dynamic>{
+          'id': 'account-1',
+          'accountNumber': 'RA-002',
+          'displayName': 'Phòng 502',
+        },
+      ],
+    );
+
+    await expectLater(
+      repository.getAccounts(),
+      throwsA(
+        isA<ApiException>().having(
+          (error) => error.code,
+          'code',
+          'Common:DuplicateRentalAccountList',
+        ),
+      ),
+    );
+  });
+
+  test('rejects a selected account response with a different account id', () async {
+    final repository = TenantAccountRepository(
+      (_) async => <String, dynamic>{
+        'currentUser': <String, dynamic>{
+          'identityUserId': 'user-1',
+          'tenantId': null,
+          'displayName': null,
+          'accessRole': 'Viewer',
+        },
+        'account': <String, dynamic>{
+          'id': 'other-account',
+          'accountNumber': 'RA-X',
+          'displayName': 'Other account',
+          'isActive': true,
+        },
+        'activeContract': null,
+        'members': <dynamic>[],
+      },
+    );
+
+    await expectLater(
+      repository.getAccount('account-1'),
+      throwsA(
+        isA<ApiException>().having(
+          (error) => error.code,
+          'code',
+          'Common:RentalAccountSelectionMismatch',
+        ),
+      ),
+    );
+  });
+
+  test('rejects malformed account list rows', () async {
+    final repository = TenantAccountRepository(
+      (_) async => <dynamic>[
+        <String, dynamic>{'id': 'account-1'},
+      ],
+    );
+
+    await expectLater(
+      repository.getAccounts(),
+      throwsA(isA<ApiException>()),
+    );
+  });
+
   test('preserves an empty active contract response', () async {
     final repository = TenantAccountRepository(
       (_) async => <String, dynamic>{
@@ -281,29 +394,43 @@ void main() {
     );
   });
   test('loads the rental account after an authenticated login', () async {
-    final accountRepository = TenantAccountRepository(
-      (_) async => <String, dynamic>{
-        'currentUser': <String, dynamic>{
-          'identityUserId': 'user-1',
-          'tenantId': 'tenant-1',
-          'displayName': 'Nguyễn An',
-          'accessRole': 'PrimaryTenant',
-        },
-        'account': <String, dynamic>{
-          'id': 'account-1',
-          'accountNumber': 'RA-001',
-          'displayName': 'Phòng 301',
-          'isActive': true,
-        },
-        'activeContract': null,
-        'members': <dynamic>[],
-      },
-    );
+    final accountRepository = TenantAccountRepository((path) async {
+      if (path == '/api/mobile/rental-account') {
+        return <dynamic>[
+          <String, dynamic>{
+            'id': 'account-1',
+            'accountNumber': 'RA-001',
+            'displayName': 'Phòng 301',
+          },
+        ];
+      }
+      if (path == '/api/mobile/rental-account/account-1') {
+        return <String, dynamic>{
+          'currentUser': <String, dynamic>{
+            'identityUserId': 'user-1',
+            'tenantId': 'tenant-1',
+            'displayName': 'Nguyễn An',
+            'accessRole': 'PrimaryTenant',
+          },
+          'account': <String, dynamic>{
+            'id': 'account-1',
+            'accountNumber': 'RA-001',
+            'displayName': 'Phòng 301',
+            'isActive': true,
+          },
+          'activeContract': null,
+          'members': <dynamic>[],
+        };
+      }
+      fail('Unexpected tenant endpoint $path');
+    });
     final session = AppSession(_FakeAuthRepository(), accountRepository);
 
     await session.signIn('user', 'password');
 
     expect(session.isAuthenticated, isTrue);
+    expect(session.tenantAccounts, hasLength(1));
+    expect(session.selectedTenantAccountId, 'account-1');
     expect(session.tenantOverview?.account.accountNumber, 'RA-001');
     expect(session.tenantAccountError, isNull);
   });

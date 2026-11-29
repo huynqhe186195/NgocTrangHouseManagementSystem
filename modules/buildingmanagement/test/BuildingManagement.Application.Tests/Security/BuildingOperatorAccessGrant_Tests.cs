@@ -75,16 +75,16 @@ public sealed class BuildingOperatorAccessGrant_Tests
 
         Assert.ThrowsAny<ArgumentException>(() =>
             BuildingOperatorAccessGrant.Issue(
-                Guid.Empty, user, building, issuer, Start, null));
+                Guid.Empty, user, building, issuer, Start, Start.AddDays(30)));
         Assert.ThrowsAny<ArgumentException>(() =>
             BuildingOperatorAccessGrant.Issue(
-                id, Guid.Empty, building, issuer, Start, null));
+                id, Guid.Empty, building, issuer, Start, Start.AddDays(30)));
         Assert.ThrowsAny<ArgumentException>(() =>
             BuildingOperatorAccessGrant.Issue(
-                id, user, Guid.Empty, issuer, Start, null));
+                id, user, Guid.Empty, issuer, Start, Start.AddDays(30)));
         Assert.ThrowsAny<ArgumentException>(() =>
             BuildingOperatorAccessGrant.Issue(
-                id, user, building, Guid.Empty, Start, null));
+                id, user, building, Guid.Empty, Start, Start.AddDays(30)));
     }
 
     [Fact]
@@ -135,16 +135,22 @@ public sealed class BuildingOperatorAccessGrant_Tests
     }
 
     [Fact]
-    public void MEMBER09_Null_Expiry_Is_Explicitly_Allowed_But_Requires_Review()
+    public void MEMBER09_Expiry_Is_Required_And_Limited_To_365_Days()
     {
-        var grant = BuildingOperatorAccessGrant.Issue(
-            Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
-            Guid.NewGuid(), Start, null);
+        Assert.Throws<ArgumentNullException>(() => BuildingOperatorAccessGrant.IssueStaff(
+            Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Start, null));
 
-        Assert.True(grant.IsEffectiveAt(Start.AddYears(5)));
-        grant.Revoke(Guid.NewGuid(), Start.AddDays(1));
-        Assert.False(grant.IsEffectiveAt(Start.AddYears(5)));
+        var max = BuildingOperatorAccessGrant.IssueStaff(
+            Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+            Start, Start.AddDays(365));
+        Assert.Equal(Start.AddDays(365), max.ExpiresAtUtc);
+
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            BuildingOperatorAccessGrant.IssueStaff(
+                Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+                Start, Start.AddDays(365).AddTicks(1)));
     }
+
 
     [Fact]
     public void MEMBER10_Revoking_With_Empty_Actor_Is_Denied()
@@ -163,7 +169,7 @@ public sealed class BuildingOperatorAccessGrant_Tests
         old.Revoke(Guid.NewGuid(), Start.AddDays(2));
         var newer = BuildingOperatorAccessGrant.Issue(
             Guid.NewGuid(), old.OperatorUserId, old.BuildingId,
-            Guid.NewGuid(), Start.AddDays(3), null);
+            Guid.NewGuid(), Start.AddDays(3), Start.AddDays(30));
 
         Assert.NotEqual(old.Id, newer.Id);
         Assert.Equal(2, old.RevisionNumber);

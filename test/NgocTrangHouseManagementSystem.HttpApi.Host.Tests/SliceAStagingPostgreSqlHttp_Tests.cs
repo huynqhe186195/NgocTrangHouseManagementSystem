@@ -631,10 +631,12 @@ public sealed class SliceAStagingPostgreSqlHttp_Tests
             using (var response = await clientRoot.GetAsync(GetAt(a)))
                 Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             using (var payload = new StringContent(JsonSerializer.Serialize(
-                new { buildingId = b, operatorUserId = operatorB }),
+                new { buildingId = b, operatorUserId = operatorB,
+                    expiresAtUtc = DateTime.UtcNow.AddDays(30) }),
                 Encoding.UTF8, "application/json"))
             using (var response = await clientRoot.PostAsync(grants, payload))
-                Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+                Assert.True(response.StatusCode == HttpStatusCode.OK,
+                    $"Initial Staff delegation failed: {response.StatusCode}; {serverErrors.Describe()}");
 
             // Delegation itself (not only Room/Floor CRUD) now holds the
             // real ABP AssignOperators grant lock through Building commit.
@@ -656,7 +658,7 @@ public sealed class SliceAStagingPostgreSqlHttp_Tests
                     var writer = sp.GetRequiredService<
                         IBuildingOperatorGrantMutationWriter>();
                     var newGrant = await writer.AssignAtomicallyAsync(
-                        root, cosigner, a, null);
+                        root, cosigner, a, DateTime.UtcNow.AddDays(30));
                     Assert.NotEqual(Guid.Empty, newGrant);
                     revokeAssign = Task.Run(async () =>
                     {
@@ -696,7 +698,8 @@ public sealed class SliceAStagingPostgreSqlHttp_Tests
                         .Begin(requiresNew: true, isTransactional: true);
                     await Assert.ThrowsAsync<Volo.Abp.Authorization.AbpAuthorizationException>(
                         () => sp.GetRequiredService<IBuildingOperatorGrantMutationWriter>()
-                            .AssignAtomicallyAsync(root, cosigner, b, null));
+                            .AssignAtomicallyAsync(root, cosigner, b,
+                                DateTime.UtcNow.AddDays(30)));
                 }
             }
             using (var scope = app.Services.CreateScope())
@@ -795,6 +798,161 @@ public sealed class SliceAStagingPostgreSqlHttp_Tests
                 await uow.CompleteAsync();
             }
 
+            // Persisted Identity Owner role membership must block both
+            // staff assignment and staff revocation; client claims are not
+            // involved in this classification.
+            var protectedOwner = Guid.NewGuid();
+            var protectedOwnerRole = "Owner";
+            var protectedOwnerRoleId = Guid.NewGuid();
+            using (var scope = app.Services.CreateScope())
+            {
+                var sp = scope.ServiceProvider;
+                var db = sp.GetRequiredService<NgocTrangHouseManagementSystemDbContext>();
+                using var uow = sp.GetRequiredService<IUnitOfWorkManager>()
+                    .Begin(requiresNew: true, isTransactional: true);
+                db.Users.Add(new IdentityUser(protectedOwner,
+                    "protected-owner-" + protectedOwner.ToString("N"),
+                    "protected-owner-" + protectedOwner.ToString("N") + "@example.test"));
+                await db.SaveChangesAsync();
+                await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"UPDATE \"AbpUsers\" SET \"IsActive\" = TRUE WHERE \"Id\" = {protectedOwner}");
+                await uow.CompleteAsync();
+            }
+            using (var scope = app.Services.CreateScope())
+            {
+                var sp = scope.ServiceProvider;
+                var accessor = sp.GetRequiredService<ICurrentPrincipalAccessor>();
+                using (accessor.Change(new ClaimsPrincipal(new ClaimsIdentity(
+                    new[]
+                    {
+                        new Claim(AbpClaimTypes.UserId, root.ToString("D")),
+                        new Claim(ClaimTypes.NameIdentifier, root.ToString("D"))
+                    }, "SeedStaffGrantForOwnerGuard"))))
+                {
+                    using var uow = sp.GetRequiredService<IUnitOfWorkManager>()
+                        .Begin(requiresNew: true, isTransactional: true);
+                    var ownerCandidateGrant = await sp.GetRequiredService<
+                        IBuildingOperatorGrantMutationWriter>().AssignAtomicallyAsync(
+                            root, protectedOwner, a, DateTime.UtcNow.AddDays(30));
+                    Assert.NotEqual(Guid.Empty, ownerCandidateGrant);
+                    await uow.CompleteAsync();
+                }
+            }
+            using (var scope = app.Services.CreateScope())
+            {
+                var sp = scope.ServiceProvider;
+                using var uow = sp.GetRequiredService<IUnitOfWorkManager>()
+                    .Begin(requiresNew: true, isTransactional: true);
+                var roleManager = sp.GetRequiredService<IdentityRoleManager>();
+                var created = await roleManager.CreateAsync(
+                    new IdentityRole(protectedOwnerRoleId, protectedOwnerRole));
+                Assert.True(created.Succeeded,
+                    string.Join("; ", created.Errors.Select(x => x.Description)));
+                var users = sp.GetRequiredService<IdentityUserManager>();
+                var ownerAccount = await users.GetByIdAsync(protectedOwner);
+                var joined = await users.AddToRoleAsync(ownerAccount, protectedOwnerRole);
+                Assert.True(joined.Succeeded,
+                    string.Join("; ", joined.Errors.Select(x => x.Description)));
+                await uow.CompleteAsync();
+            }
+            using (var assignBody = new StringContent(JsonSerializer.Serialize(new
+                {
+                    buildingId = a, operatorUserId = protectedOwner,
+                    expiresAtUtc = DateTime.UtcNow.AddDays(30)
+                }), Encoding.UTF8, "application/json"))
+            using (var deniedAssign = await clientRoot.PostAsync(grants, assignBody))
+                Assert.Equal(HttpStatusCode.Forbidden, deniedAssign.StatusCode);
+            using (var revokeBody = new StringContent(JsonSerializer.Serialize(new
+                {
+                    buildingId = a, operatorUserId = protectedOwner,
+                    expectedRevision = 1
+                }), Encoding.UTF8, "application/json"))
+            using (var deniedRevoke = await clientRoot.PostAsync(grants + "/revoke", revokeBody))
+                Assert.Equal(HttpStatusCode.Forbidden, deniedRevoke.StatusCode);
+            using (var scope = app.Services.CreateScope())
+            {
+                using var uow = scope.ServiceProvider.GetRequiredService<IUnitOfWorkManager>()
+                    .Begin(requiresNew: true, isTransactional: true);
+                var db = await scope.ServiceProvider.GetRequiredService<
+                    IDbContextProvider<BuildingManagementDbContext>>()
+                    .GetDbContextAsync();
+                var protectedGrant = await db.Set<BuildingOperatorAccessGrant>()
+                    .SingleAsync(x => x.OperatorUserId == protectedOwner &&
+                        x.BuildingId == a);
+                Assert.Null(protectedGrant.RevokedAtUtc);
+                await uow.CompleteAsync();
+            }
+
+            Task? addOwnerRole = null;
+            var racingTarget = Guid.NewGuid();
+            using (var scope = app.Services.CreateScope())
+            {
+                var sp = scope.ServiceProvider;
+                using var uow = sp.GetRequiredService<IUnitOfWorkManager>()
+                    .Begin(requiresNew: true, isTransactional: true);
+                var db = sp.GetRequiredService<NgocTrangHouseManagementSystemDbContext>();
+                db.Users.Add(new IdentityUser(racingTarget,
+                    "racing-target-" + racingTarget.ToString("N"),
+                    "racing-target-" + racingTarget.ToString("N") + "@example.test"));
+                await db.SaveChangesAsync();
+                await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"UPDATE \"AbpUsers\" SET \"IsActive\" = TRUE WHERE \"Id\" = {racingTarget}");
+                await uow.CompleteAsync();
+            }
+            using (var scope = app.Services.CreateScope())
+            {
+                var sp = scope.ServiceProvider;
+                var accessor = sp.GetRequiredService<ICurrentPrincipalAccessor>();
+                using (accessor.Change(new ClaimsPrincipal(new ClaimsIdentity(
+                    new[]
+                    {
+                        new Claim(AbpClaimTypes.UserId, root.ToString("D")),
+                        new Claim(ClaimTypes.NameIdentifier, root.ToString("D"))
+                    }, "SerializeOwnerRoleAssignment"))))
+                {
+                    using var uow = sp.GetRequiredService<IUnitOfWorkManager>()
+                        .Begin(requiresNew: true, isTransactional: true);
+                    await sp.GetRequiredService<IBuildingOperatorGrantMutationWriter>()
+                        .AssignAtomicallyAsync(root, racingTarget, a,
+                            DateTime.UtcNow.AddDays(30));
+                    addOwnerRole = Task.Run(async () =>
+                    {
+                        using var roleScope = app.Services.CreateScope();
+                        var roleSp = roleScope.ServiceProvider;
+                        using var roleUow = roleSp.GetRequiredService<IUnitOfWorkManager>()
+                            .Begin(requiresNew: true, isTransactional: true);
+                        var users = roleSp.GetRequiredService<IdentityUserManager>();
+                        var target = await users.GetByIdAsync(racingTarget);
+                        var joined = await users.AddToRoleAsync(target, protectedOwnerRole);
+                        Assert.True(joined.Succeeded,
+                            string.Join("; ", joined.Errors.Select(x => x.Description)));
+                        await roleUow.CompleteAsync();
+                    });
+                    await Task.Delay(250);
+                    Assert.False(addOwnerRole.IsCompleted,
+                        "Adding persisted Owner membership must wait for the Building grant commit.");
+                    await uow.CompleteAsync();
+                }
+            }
+            Assert.NotNull(addOwnerRole);
+            await addOwnerRole!.WaitAsync(TimeSpan.FromSeconds(15));
+            using (var scope = app.Services.CreateScope())
+            {
+                var sp = scope.ServiceProvider;
+                var accessor = sp.GetRequiredService<ICurrentPrincipalAccessor>();
+                using (accessor.Change(new ClaimsPrincipal(new ClaimsIdentity(
+                    new[] { new Claim(AbpClaimTypes.UserId, root.ToString("D")) },
+                    "OwnerRoleNowPersisted"))))
+                {
+                    using var uow = sp.GetRequiredService<IUnitOfWorkManager>()
+                        .Begin(requiresNew: true, isTransactional: true);
+                    await Assert.ThrowsAsync<Volo.Abp.Authorization.AbpAuthorizationException>(
+                        () => sp.GetRequiredService<IBuildingOperatorGrantMutationWriter>()
+                            .AssignAtomicallyAsync(root, racingTarget, a,
+                                DateTime.UtcNow.AddDays(30)));
+                }
+            }
+
             // Membership in B plus a valid, separate AssignOperators
             // permission does NOT authorize delegating access to A.
             using (var scope = app.Services.CreateScope())
@@ -808,7 +966,8 @@ public sealed class SliceAStagingPostgreSqlHttp_Tests
                 await uow.CompleteAsync();
             }
             using (var payload = new StringContent(JsonSerializer.Serialize(
-                new { buildingId = a, operatorUserId = cosigner }),
+                new { buildingId = a, operatorUserId = cosigner,
+                    expiresAtUtc = DateTime.UtcNow.AddDays(30) }),
                 Encoding.UTF8, "application/json"))
             using (var response = await clientB.PostAsync(grants, payload))
                 Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
@@ -6690,7 +6849,8 @@ public sealed class SliceAStagingPostgreSqlHttp_Tests
                 var (status, data) = await PostFinalAsync(
                     caller, url, JsonSerializer.Serialize(payload));
                 Assert.True(status is HttpStatusCode.OK or HttpStatusCode.Created,
-                    "2H positive POST " + url + ": " + status + " " + data);
+                    "2H positive POST " + url + ": " + status + " " + data +
+                    "; server=" + serverErrors.Describe());
                 return JsonDocument.Parse(data);
             }
             // H4 REAL AUTHENTICATED POSTGRESQL INTENT: source cash comes
@@ -7058,7 +7218,8 @@ public sealed class SliceAStagingPostgreSqlHttp_Tests
                     await uow.CompleteAsync();
                 }
                 using (var assignment = new StringContent(JsonSerializer.Serialize(
-                    new { buildingId = b, operatorUserId = cosigner }),
+                    new { buildingId = b, operatorUserId = cosigner,
+                        expiresAtUtc = DateTime.UtcNow.AddDays(30) }),
                     Encoding.UTF8, "application/json"))
                 using (var response = await clientRoot.PostAsync(grants, assignment))
                     Assert.Equal(HttpStatusCode.OK, response.StatusCode);
@@ -7406,7 +7567,8 @@ public sealed class SliceAStagingPostgreSqlHttp_Tests
             using (var scopedGrant = await Positive2HPostAsync(
                 clientRoot, grants, new {
                     buildingId = b,
-                    operatorUserId = h4Classifier
+                    operatorUserId = h4Classifier,
+                    expiresAtUtc = DateTime.UtcNow.AddDays(30)
                 }))
                 Assert.NotEqual(Guid.Empty,
                     scopedGrant.RootElement.GetProperty("grantId").GetGuid());
@@ -7955,8 +8117,11 @@ public sealed class SliceAStagingPostgreSqlHttp_Tests
                 enable.Parameters.AddWithValue("actor", root);
                 Assert.Equal(1, await enable.ExecuteNonQueryAsync());
             }
-            using (var original = await clientRoot.GetAsync(d04BalanceAt))
+            transferClock.SetUtc(new DateTimeOffset(
+                2026, 11, 14, 4, 0, 0, TimeSpan.Zero));
+            try
             {
+                using var original = await clientRoot.GetAsync(d04BalanceAt);
                 Assert.Equal(HttpStatusCode.OK, original.StatusCode);
                 using var json = JsonDocument.Parse(
                     await original.Content.ReadAsStringAsync());
@@ -7964,16 +8129,15 @@ public sealed class SliceAStagingPostgreSqlHttp_Tests
                     .GetProperty("remainingOutstandingVnd").GetDecimal());
                 Assert.Equal(0L, json.RootElement
                     .GetProperty("postingCount").GetInt64());
-                // Aging is presentation only. A deferred top-up reports its
-                // own one-month deadline; a rent credit or a refund liability
-                // carries no tenant-facing deadline and so is never overdue.
-                // The balance is not yet past the 2026-11-15 top-up deadline,
-                // and no obligation here can post money by itself.
+                // Aging is presentation only. The balance is read before
+                // the signed 2026-11-15 top-up deadline; no obligation here
+                // can post money by itself.
                 Assert.False(json.RootElement.GetProperty("isOverdue")
                     .GetBoolean());
                 Assert.Equal(0, json.RootElement
                     .GetProperty("daysPastDue").GetInt32());
             }
+            finally { transferClock.Reset(); }
             using (var staffCannotPost = await clientB.PostAsync(d04PostAt,
                 new StringContent(JsonSerializer.Serialize(new {
                     reviewId = Guid.NewGuid()

@@ -6,9 +6,9 @@ using Volo.Abp.EntityFrameworkCore.Modeling;
 namespace BuildingManagement.EntityFrameworkCore.EntityConfigurations;
 
 /// <summary>
-/// Proposed persistence mapping ONLY. Intentionally not applied in
-/// BuildingManagementDbContext, and no migration has been generated/applied.
-/// The isolated design-test DbContext explicitly opts into this mapping.
+/// Reviewed persistence mapping for operator-building grants. Runtime
+/// registration remains host-gated; production activation and deployment
+/// approval are separate from having this mapping in the model.
 /// </summary>
 public sealed class BuildingOperatorAccessGrantDesignConfiguration
     : IEntityTypeConfiguration<BuildingOperatorAccessGrant>

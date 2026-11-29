@@ -152,7 +152,9 @@ public sealed class BuildingCrudAccessPolicy
             BuildingBusinessCapability.ReadContract or
             BuildingBusinessCapability.ManageContract or
             BuildingBusinessCapability.ReadTenant or
-            BuildingBusinessCapability.ReadOperators;
+            BuildingBusinessCapability.ReadOperators or
+            BuildingBusinessCapability.ReadInvoice or
+            BuildingBusinessCapability.ReadReport;
 
     private static AbpAuthorizationException Denied()
         => new("BuildingManagement: operation permission, active account, " +

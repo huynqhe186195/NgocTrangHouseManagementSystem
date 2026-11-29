@@ -48,11 +48,17 @@ public class BuildingManagementPermissionDefinitionProvider : PermissionDefiniti
             L("Permission:Payments.ApproveD04Posting"));
 
         myGroup.AddPermission(
+            BuildingManagementPermissions.Invoices.Read,
+            L("Permission:Invoices.Read"));
+        myGroup.AddPermission(
             BuildingManagementPermissions.Invoices.RebuildDraft,
             L("Permission:Invoices.RebuildDraft"));
         myGroup.AddPermission(
             BuildingManagementPermissions.Invoices.ReadRevisionHistory,
             L("Permission:Invoices.ReadRevisionHistory"));
+        myGroup.AddPermission(
+            BuildingManagementPermissions.Reports.Read,
+            L("Permission:Reports.Read"));
     }
 
     private static LocalizableString L(string name)

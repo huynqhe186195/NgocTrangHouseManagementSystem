@@ -66,8 +66,14 @@ public class BuildingManagementPermissions
 
     public static class Invoices
     {
+        public const string Read = GroupName + ".Invoices.Read";
         public const string RebuildDraft = GroupName + ".Invoices.RebuildDraft";
         public const string ReadRevisionHistory = GroupName + ".Invoices.ReadRevisionHistory";
+    }
+
+    public static class Reports
+    {
+        public const string Read = GroupName + ".Reports.Read";
     }
 
     public static string[] GetAll()

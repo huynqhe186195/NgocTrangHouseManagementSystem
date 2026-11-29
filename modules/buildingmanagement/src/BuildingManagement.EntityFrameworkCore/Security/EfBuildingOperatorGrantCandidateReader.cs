@@ -36,9 +36,9 @@ public sealed class EfBuildingOperatorGrantCandidateReader
         if (operatorId == Guid.Empty)
             return Array.Empty<Guid>();
 
-        // The currently running BuildingManagementDbContext intentionally
-        // lacks this mapping. An accidental candidate instantiation cannot
-        // invent access from a nonexistent membership table.
+        // Keep the candidate fail-closed if a caller supplies a DbContext
+        // without the reviewed membership mapping. An accidental candidate
+        // instantiation cannot invent access from an unmapped table.
         if (_db.Model.FindEntityType(
                 typeof(BuildingOperatorAccessGrant)) is null ||
             _db.Model.FindEntityType(typeof(Building)) is null)

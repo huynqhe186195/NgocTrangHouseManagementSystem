@@ -29,7 +29,9 @@ public enum BuildingBusinessCapability
     ReadContract = 7,
     ManageContract = 8,
     ReadTenant = 9,
-    ReadOperators = 10
+    ReadOperators = 10,
+    ReadInvoice = 11,
+    ReadReport = 12
 }
 
 public enum BuildingBusinessResourceKind
@@ -97,6 +99,10 @@ public sealed class AbpBuildingBusinessPrincipalReader :
                 BuildingManagementPermissions.Tenants.Read,
             BuildingBusinessCapability.ReadOperators =>
                 BuildingManagementPermissions.Buildings.ReadOperators,
+            BuildingBusinessCapability.ReadInvoice =>
+                BuildingManagementPermissions.Invoices.Read,
+            BuildingBusinessCapability.ReadReport =>
+                BuildingManagementPermissions.Reports.Read,
             _ => null
         };
 

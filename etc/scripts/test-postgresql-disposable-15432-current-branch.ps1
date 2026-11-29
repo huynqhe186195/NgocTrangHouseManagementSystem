@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('All', 'Migration', 'Revision', 'Membership')]
+    [ValidateSet('All', 'Migration', 'Revision', 'Membership', 'ReadModels')]
     [string]$Scenario = 'All'
 )
 
@@ -232,6 +232,12 @@ try {
         $results += Invoke-TestGroup -Name 'Membership candidate and concurrency' `
             -Filter 'FullyQualifiedName~BuildingOperatorGrantCandidatePostgreSql_Tests|FullyQualifiedName~BuildingOperatorGrantConcurrencyPostgreSql_Tests'
     }
+
+    if ($Scenario -in @('All', 'ReadModels')) {
+        $results += Invoke-TestGroup -Name 'Phase 3 direct invoice and report read models' `
+            -Filter 'FullyQualifiedName~Phase3ReadModelsPostgreSql_Tests'
+    }
+
 }
 finally {
     Restore-ProcessEnvironment -Saved $saved

@@ -162,25 +162,27 @@ public sealed class SliceAStagingIdentityCommitLease
     /// Assign also holds the target account row until the Building grant
     /// insert commits. Revocation deliberately allows disabled recipients.
     /// </summary>
-    public Task AcquireDelegationAsync(
+    public async Task AcquireDelegationAsync(
         Guid trustedIssuerId, Guid recipientUserId, BuildingOperatorChangeKind change)
     {
         if (recipientUserId == Guid.Empty ||
             recipientUserId == trustedIssuerId)
             throw Denied();
-        return AcquirePermissionAsync(trustedIssuerId, change switch
+
+        await AcquirePermissionAsync(trustedIssuerId, change switch
         {
             BuildingOperatorChangeKind.Assign =>
                 BuildingManagementPermissions.Buildings.AssignOperators,
             BuildingOperatorChangeKind.Revoke =>
                 BuildingManagementPermissions.Buildings.RevokeOperators,
             _ => throw Denied()
-        }, change == BuildingOperatorChangeKind.Assign ? recipientUserId : null);
+        }, change == BuildingOperatorChangeKind.Assign ? recipientUserId : null,
+            delegationTargetId: recipientUserId);
     }
 
     private async Task AcquirePermissionAsync(
         Guid trustedUserId, string permission, Guid? activeRecipientId,
-        Guid? inactiveFounderId = null)
+        Guid? inactiveFounderId = null, Guid? delegationTargetId = null)
     {
         if (trustedUserId == Guid.Empty ||
             !_config.GetValue<bool>("BuildingManagement:SliceAStaging:Enabled") ||
@@ -254,6 +256,45 @@ public sealed class SliceAStagingIdentityCommitLease
                 founder.Parameters.AddWithValue("id", inactiveFounderId.Value);
                 if (await founder.ExecuteScalarAsync() is not Guid)
                     throw Denied();
+            }
+            if (delegationTargetId.HasValue)
+            {
+                // Serialize both grant and revoke against role membership
+                // inserts: PostgreSQL FK checks take KEY SHARE on the user row,
+                // which conflicts with this UPDATE-strength row lock. This
+                // target may be inactive for revoke, but must still exist.
+                await using var target = new NpgsqlCommand(
+                    """
+                    SELECT "Id" FROM "AbpUsers"
+                     WHERE "Id" = @id AND "IsDeleted" = FALSE
+                     FOR UPDATE
+                    """, connection, transaction);
+                target.Parameters.AddWithValue("id", delegationTargetId.Value);
+                if (await target.ExecuteScalarAsync() is not Guid)
+                    throw Denied();
+
+                // Owner is an Identity role, not a client claim or a building
+                // membership. Persisted user-role and role rows remain locked
+                // through Building commit; adding/removing/renaming the role
+                // cannot race this Staff-only decision.
+                await using var targetRoles = new NpgsqlCommand(
+                    """
+                    SELECT r."Name"
+                      FROM "AbpUserRoles" AS ur
+                      JOIN "AbpUsers" AS u ON u."Id" = ur."UserId"
+                      JOIN "AbpRoles" AS r ON r."Id" = ur."RoleId"
+                     WHERE ur."UserId" = @target
+                       AND r."TenantId" IS NOT DISTINCT FROM u."TenantId"
+                     ORDER BY r."Id"
+                     FOR SHARE OF ur, r
+                    """, connection, transaction);
+                targetRoles.Parameters.AddWithValue("target", delegationTargetId.Value);
+                await using var targetRoleRows = await targetRoles.ExecuteReaderAsync();
+                while (await targetRoleRows.ReadAsync())
+                    if (string.Equals(targetRoleRows.GetString(0), "Owner",
+                            StringComparison.Ordinal))
+                        throw Denied();
+                await targetRoleRows.DisposeAsync();
             }
             // Prefer a persisted direct user grant. If absent, verify
             // one actual persisted ABP role permission: user-role mapping,

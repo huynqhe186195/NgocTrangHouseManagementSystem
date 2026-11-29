@@ -75,7 +75,7 @@ void main() {
       auth,
       TenantAccountRepository((_) async {
         tenantRequestCount++;
-        return _overviewJson('owner');
+        throw StateError('Owner must not call tenant APIs');
       }),
     );
     addTearDown(session.dispose);
@@ -194,7 +194,7 @@ void main() {
     final auth = _DeferredAuthRepository();
     final session = AppSession(
       auth,
-      TenantAccountRepository((_) async => _overviewJson('first')),
+      TenantAccountRepository((_) async => <dynamic>[]),
     );
     addTearDown(session.dispose);
 
@@ -220,7 +220,7 @@ void main() {
     final auth = _DeferredAuthRepository();
     final session = AppSession(
       auth,
-      TenantAccountRepository((_) async => _overviewJson('late')),
+      TenantAccountRepository((_) async => <dynamic>[]),
     );
     addTearDown(session.dispose);
 
@@ -240,7 +240,7 @@ void main() {
     final auth = _DeferredAuthRepository();
     final session = AppSession(
       auth,
-      TenantAccountRepository((_) async => _overviewJson('late')),
+      TenantAccountRepository((_) async => <dynamic>[]),
     );
     var notifications = 0;
     session.addListener(() => notifications++);
@@ -255,54 +255,115 @@ void main() {
     expect(notifications, beforeDispose);
   });
 
-  test('a stale tenant load cannot overwrite a newer tenant load', () async {
+  test('a stale selection response cannot overwrite a newer account', () async {
     final auth = _FakeAuthRepository();
-    final requests = <Completer<dynamic>>[];
-    var call = 0;
+    final detailRequests = <String, Completer<dynamic>>{};
     final session = AppSession(
       auth,
-      TenantAccountRepository((_) {
-        if (call++ == 0) return Future.value(_overviewJson('initial'));
-        final request = Completer<dynamic>();
-        requests.add(request);
-        return request.future;
+      TenantAccountRepository((path) {
+        if (path == '/api/mobile/rental-account') {
+          return Future.value(_accountListJson('account-a', 'account-b'));
+        }
+        if (path == '/api/mobile/rental-account/account-a' ||
+            path == '/api/mobile/rental-account/account-b') {
+          final id = path.split('/').last;
+          final request = Completer<dynamic>();
+          detailRequests[id] = request;
+          return request.future;
+        }
+        throw StateError('Unexpected tenant API path: $path');
       }),
     );
     addTearDown(session.dispose);
     await session.signIn('user', 'password');
+    expect(session.tenantOverview, isNull);
 
-    final first = session.loadTenantAccount();
-    final second = session.loadTenantAccount();
-    expect(requests, hasLength(2));
-    requests[1].complete(_overviewJson('new'));
+    final first = session.selectTenantAccount('account-a');
+    final second = session.selectTenantAccount('account-b');
+    while (detailRequests.length < 2) {
+      await Future<void>.delayed(Duration.zero);
+    }
+    detailRequests['account-b']!.complete(
+      _overviewJson('new-account-b', accountId: 'account-b'),
+    );
     await second;
-    requests[0].complete(_overviewJson('old'));
+    detailRequests['account-a']!.complete(
+      _overviewJson('old-account-a', accountId: 'account-a'),
+    );
     await first;
 
-    expect(session.tenantOverview?.account.id, 'new');
+    expect(session.selectedTenantAccountId, 'account-b');
+    expect(session.tenantOverview?.account.id, 'account-b');
+    expect(session.tenantOverview?.account.displayName, 'new-account-b');
     expect(session.tenantAccountBusy, isFalse);
   });
 
   test('dispose invalidates an in-flight tenant load', () async {
     final auth = _FakeAuthRepository();
     final request = Completer<dynamic>();
-    var call = 0;
+    var listCall = 0;
     final session = AppSession(
       auth,
-      TenantAccountRepository((_) {
-        if (call++ == 0) return Future.value(_overviewJson('initial'));
-        return request.future;
+      TenantAccountRepository((path) {
+        if (path == '/api/mobile/rental-account') {
+          return Future.value(_accountListJson('account-1'));
+        }
+        if (path == '/api/mobile/rental-account/account-1') {
+          if (listCall++ == 0) {
+            return Future.value(
+              _overviewJson('initial', accountId: 'account-1'),
+            );
+          }
+          return request.future;
+        }
+        throw StateError('Unexpected tenant API path: $path');
       }),
     );
     await session.signIn('user', 'password');
     final load = session.loadTenantAccount();
+    while (listCall < 2) {
+      await Future<void>.delayed(Duration.zero);
+    }
     var notifications = 0;
     session.addListener(() => notifications++);
     final beforeDispose = notifications;
     session.dispose();
-    request.complete(_overviewJson('late'));
+    request.complete(_overviewJson('late', accountId: 'account-1'));
     await load;
     expect(notifications, beforeDispose);
+  });
+
+  test('does not render an overview bound to another identity', () async {
+    final session = AppSession(
+      _FakeAuthRepository(),
+      TenantAccountRepository((path) async {
+        if (path == '/api/mobile/rental-account') {
+          return _accountListJson('account-1');
+        }
+        return _overviewJson(
+          'foreign',
+          accountId: 'account-1',
+          identityId: 'other-user',
+        );
+      }),
+    );
+    addTearDown(session.dispose);
+
+    await expectLater(
+      session.signIn('user', 'password'),
+      throwsA(
+        isA<ApiException>().having(
+          (error) => error.code,
+          'code',
+          'Common:RentalAccountIdentityMismatch',
+        ),
+      ),
+    );
+
+    expect(session.tenantOverview, isNull);
+    expect(session.selectedTenantAccountId, isNull);
+    expect(session.tenantAccountError, isNull);
+    expect(session.isAuthenticated, isFalse);
   });
 
   test('token expiry uses the safety skew', () {
@@ -419,19 +480,39 @@ ApplicationConfiguration _configuration(String id) => ApplicationConfiguration(
   grantedPolicies: const <String, bool>{},
 );
 
-Map<String, dynamic> _overviewJson(String id) => <String, dynamic>{
-  'currentUser': <String, dynamic>{
-    'identityUserId': id,
-    'tenantId': id,
-    'displayName': id,
-    'accessRole': 'PrimaryTenant',
-  },
-  'account': <String, dynamic>{
-    'id': id,
-    'accountNumber': 'RA-$id',
-    'displayName': id,
-    'isActive': true,
-  },
-  'activeContract': null,
-  'members': <dynamic>[],
-};
+Map<String, dynamic> _overviewJson(
+  String id, {
+  String? accountId,
+  String identityId = 'user-1',
+}) =>
+    <String, dynamic>{
+      'currentUser': <String, dynamic>{
+        'identityUserId': identityId,
+        'tenantId': id,
+        'displayName': id,
+        'accessRole': 'PrimaryTenant',
+      },
+      'account': <String, dynamic>{
+        'id': accountId ?? id,
+        'accountNumber': 'RA-${accountId ?? id}',
+        'displayName': id,
+        'isActive': true,
+      },
+      'activeContract': null,
+      'members': <dynamic>[],
+    };
+
+List<Map<String, dynamic>> _accountListJson(String id, [String? secondId]) =>
+    <Map<String, dynamic>>[
+      <String, dynamic>{
+        'id': id,
+        'accountNumber': 'RA-$id',
+        'displayName': 'Account $id',
+      },
+      if (secondId != null)
+        <String, dynamic>{
+          'id': secondId,
+          'accountNumber': 'RA-$secondId',
+          'displayName': 'Account $secondId',
+        },
+    ];

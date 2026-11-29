@@ -52,32 +52,96 @@ public class MobileTenantAppService : ApplicationService, IMobileTenantAppServic
         _currentUser = currentUser;
     }
 
-    public async Task<TenantMobileOverviewDto> GetMeAsync()
+    public async Task<List<TenantMobileAccountSummaryDto>> GetAccountsAsync()
     {
-        if (!_currentUser.IsAuthenticated ||
-            !_currentUser.Id.HasValue ||
-            _currentUser.Id.Value == Guid.Empty)
+        var identityUserId = GetIdentityUserId();
+        var links = await _accountUserRepository.GetListAsync(
+            x => x.IdentityUserId == identityUserId && x.IsActive);
+        if (links.Count == 0)
+        {
+            return new List<TenantMobileAccountSummaryDto>();
+        }
+
+        var accountIds = links.Select(x => x.RentalAccountId).Distinct().ToArray();
+        var accounts = await _accountRepository.GetListAsync(
+            x => accountIds.Contains(x.Id) && x.IsActive);
+
+        return accounts
+            .OrderBy(x => x.AccountNumber)
+            .ThenBy(x => x.Id)
+            .Select(x => new TenantMobileAccountSummaryDto
+            {
+                Id = x.Id,
+                AccountNumber = x.AccountNumber,
+                DisplayName = x.DisplayName
+            })
+            .ToList();
+    }
+
+    public async Task<TenantMobileOverviewDto> GetAccountAsync(Guid accountId)
+    {
+        if (accountId == Guid.Empty)
         {
             throw Denied();
         }
 
-        var identityUserId = _currentUser.Id.Value;
+        var identityUserId = GetIdentityUserId();
         var accountUser = await _accountUserRepository.FirstOrDefaultAsync(
-            x => x.IdentityUserId == identityUserId && x.IsActive);
-
+            x => x.IdentityUserId == identityUserId &&
+                 x.RentalAccountId == accountId &&
+                 x.IsActive);
         if (accountUser is null)
         {
             throw Denied();
         }
 
         var account = await _accountRepository.FirstOrDefaultAsync(
-            x => x.Id == accountUser.RentalAccountId && x.IsActive);
-
+            x => x.Id == accountId && x.IsActive);
         if (account is null)
         {
             throw Denied();
         }
 
+        return await BuildOverviewAsync(identityUserId, accountUser, account);
+    }
+
+    public async Task<TenantMobileOverviewDto> GetMeAsync()
+    {
+        var identityUserId = GetIdentityUserId();
+        var links = await _accountUserRepository.GetListAsync(
+            x => x.IdentityUserId == identityUserId && x.IsActive);
+        var accountIds = links.Select(x => x.RentalAccountId).Distinct().ToArray();
+        var accounts = accountIds.Length == 0
+            ? new List<RentalAccount>()
+            : await _accountRepository.GetListAsync(
+                x => accountIds.Contains(x.Id) && x.IsActive);
+
+        if (accounts.Count == 0)
+        {
+            throw Denied();
+        }
+
+        if (accounts.Count > 1)
+        {
+            throw new BusinessException(
+                "BuildingManagement:Tenant:AccountSelectionRequired");
+        }
+
+        var account = accounts[0];
+        var accountUser = links.FirstOrDefault(x => x.RentalAccountId == account.Id);
+        if (accountUser is null)
+        {
+            throw Denied();
+        }
+
+        return await BuildOverviewAsync(identityUserId, accountUser, account);
+    }
+
+    private async Task<TenantMobileOverviewDto> BuildOverviewAsync(
+        Guid identityUserId,
+        RentalAccountUser accountUser,
+        RentalAccount account)
+    {
         var activeContract = (await _contractRepository.GetListAsync(
                 x => x.RentalAccountId == account.Id &&
                      x.Status == ContractStatus.Active))
@@ -88,7 +152,10 @@ public class MobileTenantAppService : ApplicationService, IMobileTenantAppServic
         var currentUser = new TenantMobileUserDto
         {
             IdentityUserId = identityUserId,
-            TenantId = accountUser.TenantId,
+            // A TenantId without an active lease is not used to read tenant
+            // profile data. Do not echo an account mapping that is not
+            // anchored to the selected contract graph.
+            TenantId = null,
             AccessRole = accountUser.AccessRole
         };
 
@@ -119,6 +186,13 @@ public class MobileTenantAppService : ApplicationService, IMobileTenantAppServic
                 ? new List<Tenant>()
                 : await _tenantRepository.GetListAsync(x => tenantIds.Contains(x.Id));
             var tenantsById = tenants.ToDictionary(x => x.Id);
+            if (accountUser.TenantId.HasValue &&
+                !tenantsById.ContainsKey(accountUser.TenantId.Value))
+            {
+                // A persisted account-user mapping must not point at a tenant
+                // outside the selected active contract graph.
+                throw Denied();
+            }
 
             foreach (var link in links)
             {
@@ -141,17 +215,12 @@ public class MobileTenantAppService : ApplicationService, IMobileTenantAppServic
             }
 
             currentUser.DisplayName = currentTenant?.FullName;
+            currentUser.TenantId = currentTenant?.Id;
 
             return new TenantMobileOverviewDto
             {
                 CurrentUser = currentUser,
-                Account = new TenantMobileAccountDto
-                {
-                    Id = account.Id,
-                    AccountNumber = account.AccountNumber,
-                    DisplayName = account.DisplayName,
-                    IsActive = account.IsActive
-                },
+                Account = MapAccount(account),
                 ActiveContract = new TenantMobileContractDto
                 {
                     Id = activeContract.Id,
@@ -173,30 +242,38 @@ public class MobileTenantAppService : ApplicationService, IMobileTenantAppServic
             };
         }
 
-        // A mapped account with no active lease is intentionally non-global: it
-        // returns only the account and current-user link, never unrelated data.
-        if (accountUser.TenantId.HasValue)
-        {
-            currentTenant = await _tenantRepository.FirstOrDefaultAsync(
-                x => x.Id == accountUser.TenantId.Value);
-        }
-
-        currentUser.DisplayName = currentTenant?.FullName;
-
+        // A mapped account without an active lease returns no unrelated tenant
+        // profile data. Tenant identity is only established by the active
+        // ContractTenant graph above.
         return new TenantMobileOverviewDto
         {
             CurrentUser = currentUser,
-            Account = new TenantMobileAccountDto
-            {
-                Id = account.Id,
-                AccountNumber = account.AccountNumber,
-                DisplayName = account.DisplayName,
-                IsActive = account.IsActive
-            },
+            Account = MapAccount(account),
             ActiveContract = null,
             Members = members
         };
     }
+
+    private Guid GetIdentityUserId()
+    {
+        if (!_currentUser.IsAuthenticated ||
+            !_currentUser.Id.HasValue ||
+            _currentUser.Id.Value == Guid.Empty)
+        {
+            throw Denied();
+        }
+
+        return _currentUser.Id.Value;
+    }
+
+    private static TenantMobileAccountDto MapAccount(RentalAccount account)
+        => new()
+        {
+            Id = account.Id,
+            AccountNumber = account.AccountNumber,
+            DisplayName = account.DisplayName,
+            IsActive = account.IsActive
+        };
 
     private static AbpAuthorizationException Denied()
         => new("BuildingManagement: rental account is not authorized.");

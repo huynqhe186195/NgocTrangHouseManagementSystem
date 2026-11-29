@@ -374,14 +374,18 @@ public sealed class BuildingIdentityMembershipComposition_Tests
 
         f.Permissions.Allowed.Add(BuildingManagementPermissions.Buildings.Manage);
         await Assert.ThrowsAsync<AbpAuthorizationException>(() =>
-            coordinator.AssignAsync(f.BuildingA, f.Other, null));
+            coordinator.AssignAsync(f.BuildingA, f.Other,
+                DateTime.UtcNow.AddDays(30)));
         f.Permissions.Allowed.Add(BuildingManagementPermissions.Buildings.AssignOperators);
         await Assert.ThrowsAsync<AbpAuthorizationException>(() =>
-            coordinator.AssignAsync(f.BuildingB, f.Other, null));
+            coordinator.AssignAsync(f.BuildingB, f.Other,
+                DateTime.UtcNow.AddDays(30)));
         await Assert.ThrowsAsync<AbpAuthorizationException>(() =>
-            coordinator.AssignAsync(f.BuildingA, f.Actor, null));
+            coordinator.AssignAsync(f.BuildingA, f.Actor,
+                DateTime.UtcNow.AddDays(30)));
 
-        var grantedId = await coordinator.AssignAsync(f.BuildingA, f.Other, null);
+        var grantedId = await coordinator.AssignAsync(f.BuildingA, f.Other,
+            DateTime.UtcNow.AddDays(30));
         await using (var db = f.Store.Open())
             Assert.Equal(f.Actor, (await db.Grants.SingleAsync(
                 g => g.Id == grantedId)).GrantedByUserId);
@@ -514,7 +518,8 @@ public sealed class BuildingIdentityMembershipComposition_Tests
             var id = Guid.NewGuid();
             await using var writer = Store.Open();
             writer.Grants.Add(BuildingOperatorAccessGrant.Issue(
-                id, user, building, Other, DateTime.UtcNow.AddDays(-1), null));
+                id, user, building, Other, DateTime.UtcNow.AddDays(-1),
+                DateTime.UtcNow.AddDays(363)));
             await writer.SaveChangesAsync();
             return id;
         }

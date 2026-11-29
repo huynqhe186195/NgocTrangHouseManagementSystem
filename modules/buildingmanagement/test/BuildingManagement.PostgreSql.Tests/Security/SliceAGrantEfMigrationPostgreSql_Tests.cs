@@ -189,13 +189,16 @@ public sealed class SliceAGrantEfMigrationPostgreSql_Tests
             var writer = new EfBuildingOperatorGrantAtomicMutationWriter(
                 db, TimeProvider.System);
             await Assert.ThrowsAsync<AbpAuthorizationException>(() =>
-                writer.AssignAtomicallyAsync(issuerA, issuerA, buildingA, null));
+                writer.AssignAtomicallyAsync(issuerA, issuerA, buildingA,
+                    DateTime.UtcNow.AddDays(30)));
             await Assert.ThrowsAsync<AbpAuthorizationException>(() =>
-                writer.AssignAtomicallyAsync(issuerA, recipient, buildingB, null));
+                writer.AssignAtomicallyAsync(issuerA, recipient, buildingB,
+                    DateTime.UtcNow.AddDays(30)));
             await Assert.ThrowsAsync<AbpAuthorizationException>(() =>
-                writer.AssignAtomicallyAsync(Guid.NewGuid(), recipient, buildingA, null));
+                writer.AssignAtomicallyAsync(Guid.NewGuid(), recipient, buildingA,
+                    DateTime.UtcNow.AddDays(30)));
             var id = await writer.AssignAtomicallyAsync(
-                issuerA, recipient, buildingA, null);
+                issuerA, recipient, buildingA, DateTime.UtcNow.AddDays(30));
             await using var verify = OpenGrantDb(cs);
             var grant = await verify.Grants.AsNoTracking()
                 .SingleAsync(x => x.Id == id);
@@ -225,14 +228,14 @@ public sealed class SliceAGrantEfMigrationPostgreSql_Tests
             {
                 var w = new EfBuildingOperatorGrantAtomicMutationWriter(
                     first, TimeProvider.System);
-                oldId = await w.AssignAtomicallyAsync(issuer, recipient, building, null);
+                oldId = await w.AssignAtomicallyAsync(issuer, recipient, building, DateTime.UtcNow.AddDays(30));
             }
             await using (var duplicate = OpenGrantDb(cs))
             {
                 await Assert.ThrowsAsync<DbUpdateException>(() =>
                     new EfBuildingOperatorGrantAtomicMutationWriter(
                         duplicate, TimeProvider.System)
-                        .AssignAtomicallyAsync(issuer, recipient, building, null));
+                        .AssignAtomicallyAsync(issuer, recipient, building, DateTime.UtcNow.AddDays(30)));
             }
             await using (var revoke = OpenGrantDb(cs))
             {
@@ -246,7 +249,7 @@ public sealed class SliceAGrantEfMigrationPostgreSql_Tests
             {
                 var next = await new EfBuildingOperatorGrantAtomicMutationWriter(
                     regrant, TimeProvider.System)
-                    .AssignAtomicallyAsync(issuer, recipient, building, null);
+                    .AssignAtomicallyAsync(issuer, recipient, building, DateTime.UtcNow.AddDays(30));
                 Assert.NotEqual(oldId, next);
             }
             await using var verify = OpenGrantDb(cs);
@@ -332,7 +335,8 @@ public sealed class SliceAGrantEfMigrationPostgreSql_Tests
                     .CreateWithOwnerAtomicallyAsync(owner, "Before", "Scratch", null)).Id;
                 await new EfBuildingOperatorGrantAtomicMutationWriter(
                     seed, TimeProvider.System)
-                    .AssignAtomicallyAsync(owner, worker, buildingId, null);
+                    .AssignAtomicallyAsync(owner, worker, buildingId,
+                        DateTime.UtcNow.AddDays(30));
             }
 
             var locked = new TaskCompletionSource<bool>(
@@ -656,7 +660,8 @@ public sealed class SliceAGrantEfMigrationPostgreSql_Tests
                     .BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted);
                 await new EfBuildingOperatorGrantAtomicMutationWriter(
                     scoped, TimeProvider.System)
-                    .AssignAtomicallyAsync(owner, staff, building, null);
+                    .AssignAtomicallyAsync(owner, staff, building,
+                        DateTime.UtcNow.AddDays(30));
                 await using (var outside = OpenGrantDb(cs))
                     Assert.False(await outside.Grants.AnyAsync(x =>
                         x.OperatorUserId == staff));
@@ -672,7 +677,8 @@ public sealed class SliceAGrantEfMigrationPostgreSql_Tests
                     .BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted);
                 await new EfBuildingOperatorGrantAtomicMutationWriter(
                     scoped, TimeProvider.System)
-                    .AssignAtomicallyAsync(owner, staff, building, null);
+                    .AssignAtomicallyAsync(owner, staff, building,
+                        DateTime.UtcNow.AddDays(30));
                 await outer.CommitAsync();
             }
             await using (var verify = OpenGrantDb(cs))
@@ -724,7 +730,8 @@ public sealed class SliceAGrantEfMigrationPostgreSql_Tests
                         founder, "Cannot orphan", "Scratch PG", null)).Id;
                 await new EfBuildingOperatorGrantAtomicMutationWriter(
                     seed, TimeProvider.System)
-                    .AssignAtomicallyAsync(founder, manager, building, null);
+                    .AssignAtomicallyAsync(founder, manager, building,
+                        DateTime.UtcNow.AddDays(30));
             }
             await using (var attempted = OpenGrantDb(cs))
             {
@@ -760,7 +767,8 @@ public sealed class SliceAGrantEfMigrationPostgreSql_Tests
                         founder, "First revoke", "Scratch PG", null)).Id;
                 await new EfBuildingOperatorGrantAtomicMutationWriter(
                     seed, TimeProvider.System)
-                    .AssignAtomicallyAsync(founder, manager, building, null);
+                    .AssignAtomicallyAsync(founder, manager, building,
+                        DateTime.UtcNow.AddDays(30));
             }
 
             await using var revokeDb = OpenGrantDb(cs);
@@ -780,7 +788,8 @@ public sealed class SliceAGrantEfMigrationPostgreSql_Tests
                 started.TrySetResult(true);
                 await new EfBuildingOperatorGrantAtomicMutationWriter(
                     attempt, TimeProvider.System)
-                    .AssignAtomicallyAsync(manager, recipient, building, null);
+                    .AssignAtomicallyAsync(manager, recipient, building,
+                        DateTime.UtcNow.AddDays(30));
                 await uow.CommitAsync();
             });
 
@@ -825,7 +834,8 @@ public sealed class SliceAGrantEfMigrationPostgreSql_Tests
                         founder, "First delegate", "Scratch PG", null)).Id;
                 await new EfBuildingOperatorGrantAtomicMutationWriter(
                     seed, TimeProvider.System)
-                    .AssignAtomicallyAsync(founder, manager, building, null);
+                    .AssignAtomicallyAsync(founder, manager, building,
+                        DateTime.UtcNow.AddDays(30));
             }
 
             var delegated = new TaskCompletionSource<bool>(
@@ -839,7 +849,8 @@ public sealed class SliceAGrantEfMigrationPostgreSql_Tests
                     .BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted);
                 await new EfBuildingOperatorGrantAtomicMutationWriter(
                     scope, TimeProvider.System)
-                    .AssignAtomicallyAsync(manager, recipient, building, null);
+                    .AssignAtomicallyAsync(manager, recipient, building,
+                        DateTime.UtcNow.AddDays(30));
                 delegated.TrySetResult(true);
                 await release.Task.WaitAsync(TimeSpan.FromSeconds(15));
                 await uow.CommitAsync();
@@ -890,7 +901,8 @@ public sealed class SliceAGrantEfMigrationPostgreSql_Tests
             await Assert.ThrowsAsync<AbpAuthorizationException>(() =>
                 new EfBuildingOperatorGrantAtomicMutationWriter(
                     verify, TimeProvider.System)
-                    .AssignAtomicallyAsync(manager, laterActor, building, null));
+                    .AssignAtomicallyAsync(manager, laterActor, building,
+                        DateTime.UtcNow.AddDays(30)));
         });
     }
 

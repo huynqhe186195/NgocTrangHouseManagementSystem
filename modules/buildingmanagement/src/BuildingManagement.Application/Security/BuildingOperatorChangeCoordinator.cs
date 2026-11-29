@@ -3,6 +3,7 @@ using System.Threading.Tasks;
 using Volo.Abp;
 using Volo.Abp.Authorization;
 using Volo.Abp.DependencyInjection;
+using Volo.Abp.Validation;
 using BuildingManagement.Security;
 
 namespace BuildingManagement.Security;
@@ -41,20 +42,24 @@ public sealed class BuildingOperatorChangeCoordinator : ITransientDependency
     private readonly BuildingOperatorChangeDesignGate _preflight;
     private readonly IBuildingOperatorChangeIssuerReader _issuers;
     private readonly IBuildingOperatorGrantMutationWriter _writer;
+    private readonly TimeProvider _clock;
 
     public BuildingOperatorChangeCoordinator(
         BuildingOperatorChangeDesignGate preflight,
         IBuildingOperatorChangeIssuerReader issuers,
-        IBuildingOperatorGrantMutationWriter writer)
+        IBuildingOperatorGrantMutationWriter writer,
+        TimeProvider? clock = null)
     {
         _preflight = preflight;
         _issuers = issuers;
         _writer = writer;
+        _clock = clock ?? TimeProvider.System;
     }
 
     public async Task<Guid> AssignAsync(
         Guid buildingId, Guid recipientUserId, DateTime? expiresAtUtc)
     {
+        ValidateStaffExpiry(expiresAtUtc);
         var issuer = await CheckAsync(
             BuildingOperatorChangeKind.Assign, buildingId, recipientUserId);
         return await _writer.AssignAtomicallyAsync(
@@ -89,6 +94,20 @@ public sealed class BuildingOperatorChangeCoordinator : ITransientDependency
             throw Denied();
 
         return issuer.OperatorId;
+    }
+
+    private void ValidateStaffExpiry(DateTime? expiresAtUtc)
+    {
+        if (!expiresAtUtc.HasValue ||
+            expiresAtUtc.Value.Kind != DateTimeKind.Utc)
+            throw new AbpValidationException(
+                "Staff membership expiry must be a UTC timestamp.");
+
+        var now = _clock.GetUtcNow().UtcDateTime;
+        if (expiresAtUtc.Value <= now ||
+            expiresAtUtc.Value > now.AddDays(365))
+            throw new AbpValidationException(
+                "Staff membership expiry must be in the future and no more than 365 days away.");
     }
 
     private static AbpAuthorizationException Denied()

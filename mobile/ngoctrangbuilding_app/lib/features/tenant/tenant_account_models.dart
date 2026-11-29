@@ -1,5 +1,36 @@
 import '../../core/network/api_exception.dart';
 
+class TenantMobileAccountSummary {
+  const TenantMobileAccountSummary({
+    required this.id,
+    required this.accountNumber,
+    required this.displayName,
+  });
+
+  final String id;
+  final String accountNumber;
+  final String displayName;
+
+  factory TenantMobileAccountSummary.fromJson(Map<String, dynamic> json) {
+    final id = json['id'];
+    final accountNumber = json['accountNumber'];
+    final displayName = json['displayName'];
+    if (id is! String || id.trim().isEmpty ||
+        accountNumber is! String || accountNumber.trim().isEmpty ||
+        displayName is! String || displayName.trim().isEmpty) {
+      throw const ApiException(
+        message: 'Máy chủ trả về danh sách tài khoản thuê không hợp lệ.',
+        code: 'Common:InvalidRentalAccountList',
+      );
+    }
+    return TenantMobileAccountSummary(
+      id: id,
+      accountNumber: accountNumber,
+      displayName: displayName,
+    );
+  }
+}
+
 class TenantMobileOverview {
   const TenantMobileOverview({
     required this.currentUser,

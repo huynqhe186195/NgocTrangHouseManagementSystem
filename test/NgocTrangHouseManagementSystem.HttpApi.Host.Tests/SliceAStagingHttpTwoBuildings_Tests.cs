@@ -99,10 +99,10 @@ public sealed class SliceAStagingHttpTwoBuildings_Tests
             memberships.Grants.AddRange(
                 BuildingOperatorAccessGrant.Issue(
                     Guid.NewGuid(), actorA, a, actorA,
-                    DateTime.UtcNow.AddMinutes(-1), null),
+                    DateTime.UtcNow.AddMinutes(-1), DateTime.UtcNow.AddDays(30)),
                 BuildingOperatorAccessGrant.Issue(
                     Guid.NewGuid(), actorB, b, actorB,
-                    DateTime.UtcNow.AddMinutes(-1), null));
+                    DateTime.UtcNow.AddMinutes(-1), DateTime.UtcNow.AddDays(30)));
             await memberships.SaveChangesAsync();
         }
 
@@ -392,10 +392,43 @@ public sealed class SliceAStagingHttpTwoBuildings_Tests
             // Actual HTTP delegation: two accounts, real ABP Identity
             // and permission manager, durable test membership history.
             var delegationBase = "/api/slice-a-staging/operator-grants";
-            using (var body = new StringContent(JsonSerializer.Serialize(new
+            // The HTTP boundary must reject missing and non-UTC Staff expiry
+            // before the mutation writer can create a grant.
+            using (var body = new StringContent(
+                JsonSerializer.Serialize(new
                 {
                     buildingId = a, operatorUserId = actorB,
                     expiresAtUtc = (DateTime?)null
+                }), Encoding.UTF8, "application/json"))
+            using (var response = await clientA.PostAsync(delegationBase, body))
+                Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            using (var body = new StringContent(
+                $"{{\"buildingId\":\"{a:D}\",\"operatorUserId\":\"{actorB:D}\",\"expiresAtUtc\":\"2030-01-01T00:00:00\"}}",
+                Encoding.UTF8, "application/json"))
+            using (var response = await clientA.PostAsync(delegationBase, body))
+                Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+
+            using (var body = new StringContent(
+                JsonSerializer.Serialize(new
+                {
+                    buildingId = a, operatorUserId = actorB,
+                    expiresAtUtc = DateTime.UtcNow.AddMinutes(-1)
+                }), Encoding.UTF8, "application/json"))
+            using (var response = await clientA.PostAsync(delegationBase, body))
+                Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            using (var body = new StringContent(
+                JsonSerializer.Serialize(new
+                {
+                    buildingId = a, operatorUserId = actorB,
+                    expiresAtUtc = DateTime.UtcNow.AddDays(366)
+                }), Encoding.UTF8, "application/json"))
+            using (var response = await clientA.PostAsync(delegationBase, body))
+                Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+
+            using (var body = new StringContent(JsonSerializer.Serialize(new
+                {
+                    buildingId = a, operatorUserId = actorB,
+                    expiresAtUtc = DateTime.UtcNow.AddDays(30)
                 }), Encoding.UTF8, "application/json"))
             using (var response = await clientA.PostAsync(delegationBase, body))
             {

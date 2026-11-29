@@ -38,10 +38,12 @@ public sealed class EfBuildingOperatorGrantAtomicMutationWriter :
     {
         Validate(trustedIssuerId, recipientUserId, buildingId);
         var now = _clock.GetUtcNow().UtcDateTime;
-        if (expiresAtUtc.HasValue &&
-            (expiresAtUtc.Value.Kind != DateTimeKind.Utc ||
-             expiresAtUtc.Value <= now))
-            throw new ArgumentOutOfRangeException(nameof(expiresAtUtc));
+        if (!expiresAtUtc.HasValue ||
+            expiresAtUtc.Value.Kind != DateTimeKind.Utc ||
+            expiresAtUtc.Value <= now ||
+            expiresAtUtc.Value > now.AddDays(365))
+            throw new ArgumentOutOfRangeException(nameof(expiresAtUtc),
+                "Staff expiry must be UTC, in the future, and no more than 365 days away.");
 
         // Join the ABP UoW transaction when one already exists.
         // A PostgreSQL read-committed outer UoW is safe only because
@@ -53,7 +55,7 @@ public sealed class EfBuildingOperatorGrantAtomicMutationWriter :
         {
             await EnsureIssuerGrantAsync(trustedIssuerId, buildingId, now);
 
-            var grant = BuildingOperatorAccessGrant.Issue(
+            var grant = BuildingOperatorAccessGrant.IssueStaff(
                 Guid.NewGuid(), recipientUserId, buildingId,
                 trustedIssuerId, now, expiresAtUtc);
             _db.Set<BuildingOperatorAccessGrant>().Add(grant);

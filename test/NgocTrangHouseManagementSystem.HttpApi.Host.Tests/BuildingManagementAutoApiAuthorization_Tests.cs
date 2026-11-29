@@ -846,24 +846,108 @@ public sealed class BuildingManagementAutoApiAuthorization_Tests
         Assert.DoesNotContain(endpoint.Metadata,
             metadata => metadata is IAllowAnonymous);
 
-        var actionDescriptors = GetGeneratedActions(app);
-        Assert.DoesNotContain(actionDescriptors, item =>
+        var mobileActions = app.Services
+            .GetRequiredService<IActionDescriptorCollectionProvider>()
+            .ActionDescriptors.Items
+            .OfType<ControllerActionDescriptor>()
+            .Where(item => item.ControllerTypeInfo.AsType() ==
+                typeof(BuildingManagement.HttpApi.Mobile.RentalAccountController))
+            .ToArray();
+        Assert.Equal(3, mobileActions.Length);
+        Assert.Contains(mobileActions, item => item.MethodInfo.Name ==
+            nameof(BuildingManagement.HttpApi.Mobile.RentalAccountController.GetAccountsAsync));
+        Assert.Contains(mobileActions, item => item.MethodInfo.Name ==
+            nameof(BuildingManagement.HttpApi.Mobile.RentalAccountController.GetAccountAsync));
+        Assert.All(mobileActions, item =>
+            Assert.Contains(item.FilterDescriptors, descriptor =>
+                descriptor.Filter is AuthorizeFilter filter &&
+                filter.Policy is not null &&
+                filter.Policy.Requirements.Any(requirement =>
+                    requirement is DenyAnonymousAuthorizationRequirement)));
+
+        var applicationActions = GetGeneratedActions(app);
+        Assert.DoesNotContain(applicationActions, item =>
             item.ControllerTypeInfo.AsType() ==
                 typeof(BuildingManagement.Application.Mobile.MobileTenantAppService));
-
-        var mobileEndpoints = app.Services.GetRequiredService<EndpointDataSource>()
-            .Endpoints.OfType<RouteEndpoint>()
-            .Where(item => item.Metadata.GetMetadata<ControllerActionDescriptor>() is
-                { ControllerTypeInfo: var controllerType } &&
-                controllerType.AsType() ==
-                    typeof(BuildingManagement.HttpApi.Mobile.RentalAccountController))
-            .ToArray();
-        Assert.Single(mobileEndpoints);
 
         using var client = app.GetTestClient();
         using var response = await client.GetAsync("/api/mobile/rental-account/me");
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        using var listResponse = await client.GetAsync("/api/mobile/rental-account");
+        Assert.Equal(HttpStatusCode.Unauthorized, listResponse.StatusCode);
+        using var detailResponse = await client.GetAsync(
+            "/api/mobile/rental-account/" + Guid.NewGuid().ToString("D"));
+        Assert.Equal(HttpStatusCode.Unauthorized, detailResponse.StatusCode);
     }
+
+    [Fact]
+    public async Task APIMOBILE08_Account_List_And_Selected_Overview_Use_Exact_Link()
+    {
+        var fixture = MobileScopeFixture.Create();
+        await using var app = await StartIsolatedAbpHostAsync(fixture);
+        using var clientA = AuthenticatedClient(app, fixture.UserA);
+        using var response = await clientA.GetAsync("/api/mobile/rental-account");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var rows = json.RootElement.EnumerateArray().ToArray();
+        var account = Assert.Single(rows);
+        Assert.Equal(fixture.AccountA, account.GetProperty("id").GetGuid());
+        Assert.Equal("ACC-A", account.GetProperty("accountNumber").GetString());
+        Assert.Equal("Account A", account.GetProperty("displayName").GetString());
+        Assert.DoesNotContain("Tenant A", json.RootElement.GetRawText(), StringComparison.Ordinal);
+        Assert.DoesNotContain("Tenant B private PII", json.RootElement.GetRawText(), StringComparison.Ordinal);
+
+        using var selected = await clientA.GetAsync(
+            "/api/mobile/rental-account/" + fixture.AccountA.ToString("D"));
+        Assert.Equal(HttpStatusCode.OK, selected.StatusCode);
+        using var selectedJson = JsonDocument.Parse(
+            await selected.Content.ReadAsStringAsync());
+        var selectedProperties = selectedJson.RootElement.EnumerateObject()
+            .Select(property => property.Name)
+            .ToHashSet(StringComparer.Ordinal);
+        Assert.Equal(
+            new[] { "currentUser", "account", "activeContract", "members" }
+                .ToHashSet(StringComparer.Ordinal),
+            selectedProperties);
+        Assert.DoesNotContain("Tenant B private PII", selectedJson.RootElement.GetRawText(),
+            StringComparison.Ordinal);
+        using var denied = await clientA.GetAsync(
+            "/api/mobile/rental-account/" + fixture.AccountB.ToString("D"));
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        Assert.Equal("no-store, private", denied.Headers.CacheControl?.ToString());
+    }
+
+    [Fact]
+    public async Task APIMOBILE09_Multiple_Accounts_Require_Explicit_Selection_And_Unlinked_List_Is_Empty()
+    {
+        var fixture = MobileScopeFixture.Create();
+        await using var app = await StartIsolatedAbpHostAsync(fixture);
+
+        using var multiClient = AuthenticatedClient(app, fixture.MultiAccountUser);
+        using var list = await multiClient.GetAsync("/api/mobile/rental-account");
+        Assert.Equal(HttpStatusCode.OK, list.StatusCode);
+        using var listJson = JsonDocument.Parse(await list.Content.ReadAsStringAsync());
+        Assert.Equal(2, listJson.RootElement.GetArrayLength());
+        Assert.Contains(listJson.RootElement.EnumerateArray(), item =>
+            item.GetProperty("id").GetGuid() == fixture.AccountA);
+        Assert.Contains(listJson.RootElement.EnumerateArray(), item =>
+            item.GetProperty("id").GetGuid() == fixture.AccountB);
+
+        using var me = await multiClient.GetAsync("/api/mobile/rental-account/me");
+        Assert.Equal(HttpStatusCode.BadRequest, me.StatusCode);
+        var meText = await me.Content.ReadAsStringAsync();
+        Assert.Contains("AccountSelectionRequired", meText, StringComparison.Ordinal);
+
+        using var unlinkedClient = AuthenticatedClient(app, fixture.UnknownUser);
+        using var unlinkedList = await unlinkedClient.GetAsync("/api/mobile/rental-account");
+        Assert.Equal(HttpStatusCode.OK, unlinkedList.StatusCode);
+        using var unlinkedJson = JsonDocument.Parse(
+            await unlinkedList.Content.ReadAsStringAsync());
+        Assert.Equal(JsonValueKind.Array, unlinkedJson.RootElement.ValueKind);
+        Assert.Empty(unlinkedJson.RootElement.EnumerateArray());
+    }
+
     [Fact]
     public async Task APIMOBILE02_Mapped_Active_User_Gets_Own_Rental_Account_Graph()
     {
@@ -886,7 +970,7 @@ public sealed class BuildingManagementAutoApiAuthorization_Tests
         Assert.DoesNotContain(root.GetProperty("members").EnumerateArray(), member =>
             member.GetProperty("tenantId").GetGuid() == fixture.TenantB);
         Assert.Equal(1, fixture.AccessLog.Count(x => x.EntityType == typeof(RentalAccountUser) &&
-            x.Operation == "get_AsyncExecuter"));
+            x.Operation == "GetListAsync"));
     }
 
     [Fact]
@@ -1155,6 +1239,7 @@ public sealed class BuildingManagementAutoApiAuthorization_Tests
 
         public Guid UserA { get; } = Guid.NewGuid();
         public Guid UserB { get; } = Guid.NewGuid();
+        public Guid MultiAccountUser { get; } = Guid.NewGuid();
         public Guid UnknownUser { get; } = Guid.NewGuid();
         public Guid RevokedUser { get; } = Guid.NewGuid();
         public Guid InactiveAccountUser { get; } = Guid.NewGuid();
@@ -1204,6 +1289,10 @@ public sealed class BuildingManagementAutoApiAuthorization_Tests
                 RentalAccountAccessRole.PrimaryTenant));
             _accountUsers.Add(new RentalAccountUser(activeLinkB, AccountB, UserB, TenantB,
                 RentalAccountAccessRole.PrimaryTenant));
+            _accountUsers.Add(new RentalAccountUser(Guid.NewGuid(), AccountA, MultiAccountUser,
+                TenantA, RentalAccountAccessRole.MemberTenant));
+            _accountUsers.Add(new RentalAccountUser(Guid.NewGuid(), AccountB, MultiAccountUser,
+                TenantB, RentalAccountAccessRole.MemberTenant));
             var revoked = new RentalAccountUser(revokedLink, AccountA, RevokedUser, TenantA,
                 RentalAccountAccessRole.MemberTenant);
             revoked.Revoke(new DateTime(2026, 11, 22, 12, 0, 0, DateTimeKind.Utc));

@@ -4,6 +4,13 @@ using BuildingManagement.RentalAccounts;
 
 namespace BuildingManagement.Mobile;
 
+public sealed class TenantMobileAccountSummaryDto
+{
+    public Guid Id { get; set; }
+    public string AccountNumber { get; set; } = default!;
+    public string DisplayName { get; set; } = default!;
+}
+
 public sealed class TenantMobileOverviewDto
 {
     public TenantMobileUserDto CurrentUser { get; set; } = default!;

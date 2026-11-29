@@ -4,10 +4,10 @@ using Volo.Abp.Domain.Entities;
 namespace BuildingManagement.Buildings;
 
 /// <summary>
-/// Proposed storage aggregate for an operator's membership in ONE building.
-/// RFC/SQLite test design only: NOT mapped in the running module DbContext.
-/// The caller must authorize grant/revoke separately using real ABP identity,
-/// a privileged administrative capability and server-resolved building scope.
+/// Storage aggregate for an operator's membership in ONE building.
+/// Persistence mapping and production authorization are separate concerns:
+/// callers must authorize grant/revoke using real ABP identity, a privileged
+/// operation capability and server-resolved building scope.
 /// </summary>
 public sealed class BuildingOperatorAccessGrant : AggregateRoot<Guid>
 {
@@ -23,6 +23,25 @@ public sealed class BuildingOperatorAccessGrant : AggregateRoot<Guid>
     private BuildingOperatorAccessGrant() { }
 
     private BuildingOperatorAccessGrant(Guid id) : base(id) { }
+
+    public static BuildingOperatorAccessGrant IssueStaff(
+        Guid id,
+        Guid operatorUserId,
+        Guid buildingId,
+        Guid grantedByUserId,
+        DateTime grantedAtUtc,
+        DateTime? expiresAtUtc)
+    {
+        if (!expiresAtUtc.HasValue)
+            throw new ArgumentNullException(nameof(expiresAtUtc),
+                "Staff membership must have a bounded expiry.");
+        RequireUtc(expiresAtUtc.Value, nameof(expiresAtUtc));
+        if (expiresAtUtc.Value > grantedAtUtc.AddDays(365))
+            throw new ArgumentOutOfRangeException(nameof(expiresAtUtc),
+                "Staff membership expiry cannot exceed 365 days.");
+        return Issue(id, operatorUserId, buildingId, grantedByUserId,
+            grantedAtUtc, expiresAtUtc);
+    }
 
     public static BuildingOperatorAccessGrant Issue(
         Guid id,

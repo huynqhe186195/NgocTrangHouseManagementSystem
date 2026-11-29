@@ -1,0 +1,23 @@
+import { chromium } from 'file:///C:/Users/Huynq/AppData/Local/npm-cache/_npx/e41f203b7505f1fb/node_modules/playwright/index.mjs';
+const base = 'http://localhost:5273';
+const password = process.env.LANE_ADMIN_PASSWORD;
+if (!password) throw new Error('LANE_ADMIN_PASSWORD missing');
+const browser = await chromium.launch({ executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe', args: ['--ignore-certificate-errors'] });
+const context = await browser.newContext({ ignoreHTTPSErrors: true });
+const page = await context.newPage();
+const responses = [];
+page.on('response', (response) => {
+  const url = response.url();
+  if (/connect|application-configuration|api\//i.test(url)) responses.push(`${response.status()} ${url}`);
+});
+page.on('console', (message) => console.log(`console:${message.type()}:${message.text()}`));
+await page.goto(`${base}/login`);
+await page.fill('#identifier', 'admin');
+await page.fill('#password', password);
+await page.getByRole('button', { name: /đăng nhập vào hệ thống/i }).click();
+await page.waitForTimeout(4000);
+console.log(`url=${page.url()}`);
+console.log(`responses=${responses.join(' | ')}`);
+console.log(`body=${(await page.locator('body').innerText()).slice(0, 1200)}`);
+console.log(`storageKeys=${await page.evaluate(() => Object.keys(sessionStorage).join(','))}`);
+await browser.close();

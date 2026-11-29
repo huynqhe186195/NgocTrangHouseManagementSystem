@@ -65,7 +65,7 @@ public class MobileTenantAppService : ApplicationService, IMobileTenantAppServic
 
         var accountIds = links.Select(x => x.RentalAccountId).Distinct().ToArray();
         var accounts = await _accountRepository.GetListAsync(
-            x => accountIds.Contains(x.Id) && x.IsActive);
+            x => accountIds.Contains(x.Id) && x.IsActive && !x.IsDeleted);
         if (accounts.Count != accountIds.Length)
         {
             // Never silently collapse an active identity link to an inactive
@@ -104,7 +104,7 @@ public class MobileTenantAppService : ApplicationService, IMobileTenantAppServic
         }
 
         var account = await _accountRepository.FirstOrDefaultAsync(
-            x => x.Id == accountId && x.IsActive);
+            x => x.Id == accountId && x.IsActive && !x.IsDeleted);
         if (account is null)
         {
             throw Denied();
@@ -123,7 +123,7 @@ public class MobileTenantAppService : ApplicationService, IMobileTenantAppServic
         var accounts = accountIds.Length == 0
             ? new List<RentalAccount>()
             : await _accountRepository.GetListAsync(
-                x => accountIds.Contains(x.Id) && x.IsActive);
+                x => accountIds.Contains(x.Id) && x.IsActive && !x.IsDeleted);
 
         if (accounts.Count != accountIds.Length || accounts.Count == 0)
         {
@@ -188,6 +188,15 @@ public class MobileTenantAppService : ApplicationService, IMobileTenantAppServic
             floor = candidateFloor;
             building = candidateBuilding;
             break;
+        }
+
+        if (activeContracts.Length > 0 && activeContract is null)
+        {
+            // An active lease whose Room/Floor/Building graph is missing or
+            // soft-deleted must fail closed. Returning account metadata without
+            // the lease graph would turn a broken active contract into a
+            // misleading successful overview.
+            throw Denied();
         }
 
         var currentUser = new TenantMobileUserDto

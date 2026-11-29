@@ -306,6 +306,29 @@ public sealed class RentalAccountMobileScopeSqlite_Tests
         });
     }
 
+    [Fact]
+    public async Task RACCOUNT12_SoftDeleted_Account_Is_Denied_Even_When_Link_Is_Active()
+    {
+        var fixture = await SeedAsync();
+        await WithUnitOfWorkAsync(async () =>
+        {
+            var account = await _accounts.GetAsync(fixture.AccountA);
+            await _accounts.DeleteAsync(account, autoSave: true);
+        });
+
+        var service = CreateService(out var currentUser);
+        await WithUnitOfWorkAsync(async () =>
+        {
+            currentUser.Set(fixture.UserA);
+            await Assert.ThrowsAsync<AbpAuthorizationException>(
+                () => service.GetMeAsync());
+            await Assert.ThrowsAsync<AbpAuthorizationException>(
+                () => service.GetAccountsAsync());
+            await Assert.ThrowsAsync<AbpAuthorizationException>(
+                () => service.GetAccountAsync(fixture.AccountA));
+        });
+    }
+
     private MobileTenantAppService CreateService(out CurrentUserProxy currentUser)
     {
         var user = DispatchProxy.Create<ICurrentUser, CurrentUserProxy>();

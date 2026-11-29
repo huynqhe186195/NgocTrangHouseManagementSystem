@@ -289,7 +289,54 @@ COMMIT;
 
     function Add-Ledger([string]$ledgerId,[string]$contractId,[string]$roomId,[string]$buildingId,[string]$number,[int]$month,[string]$issuedAt) {
         $draft=Id; $move=Id; $evidence=Id; $review=Id; $issuer=Id
-        $evidenceHash = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+        $lastDay = [DateTime]::DaysInMonth(2026, $month)
+        $recorded = '2026-{0:D2}-{1:D2}T12:00:00Z' -f $month, $lastDay
+        $evidenceDocument = [ordered]@{
+            MoveOutRequestId = $move
+            DraftInvoiceId = $draft
+            ContractId = $contractId
+            RoomId = $roomId
+            FinalBillingDate = '2026-{0:D2}-{1:D2}' -f $month, $lastDay
+            FullMonthRent = 999
+            KnownRentAndUtilities = 1000
+            CapturedAtUtc = $recorded
+            Utilities = @(
+                [ordered]@{
+                    UtilityType = 1
+                    UtilityRateId = $draft
+                    Quantity = 1
+                    UnitPrice = 0.5
+                    Amount = 0.5
+                    Sources = @([ordered]@{
+                        SourceId = $draft
+                        UtilityMeterId = $contractId
+                        SourceType = 1
+                        RecordedDate = $recorded
+                        PreviousReading = 10
+                        CurrentReading = 11
+                    })
+                },
+                [ordered]@{
+                    UtilityType = 2
+                    UtilityRateId = $move
+                    Quantity = 0.5
+                    UnitPrice = 1
+                    Amount = 0.5
+                    Sources = @([ordered]@{
+                        SourceId = $move
+                        UtilityMeterId = $roomId
+                        SourceType = 1
+                        RecordedDate = $recorded
+                        PreviousReading = 20
+                        CurrentReading = 20.5
+                    })
+                }
+            )
+        }
+        $evidenceJson = ConvertTo-Json -InputObject $evidenceDocument -Compress -Depth 8
+        $sha256 = [Security.Cryptography.SHA256]::Create()
+        try { $evidenceHash = [BitConverter]::ToString($sha256.ComputeHash([Text.Encoding]::UTF8.GetBytes($evidenceJson))).Replace('-', '').ToLowerInvariant() }
+        finally { $sha256.Dispose() }
         $dueDate = '2026-02-01'
         $terms = [ordered]@{
             DraftInvoiceId = $draft
@@ -312,7 +359,7 @@ COMMIT;
         $fragment = @"
 INSERT INTO "BuildingManagementInvoices" ("Id","ContractId","RoomId","BillingYear","BillingMonth","Status","ProvisionalUtilityTotal","ExtraProperties","ConcurrencyStamp","CreationTime") VALUES ('$draft','$contractId','$roomId',2026,$month,0,0,'{}','p63-$RunId','$now');
 INSERT INTO "BuildingManagementMoveOutRequests" ("Id","ContractId","RoomId","RequestedMoveOutDate","ApprovedMoveOutDate","Reason","Status","ExtraProperties","ConcurrencyStamp","CreationTime","IsDeleted") VALUES ('$move','$contractId','$roomId','2026-01-01','2026-01-01','Disposable read proof',1,'{}','p63-$RunId','$now',FALSE);
-INSERT INTO "BuildingManagementFinalInvoiceIssueEvidence" ("Id","DraftInvoiceId","MoveOutRequestId","ContractId","RoomId","BillingYear","BillingMonth","PreparedByUserId","PreparedAtUtc","KnownBaseChargeTotal","EvidenceJson","EvidenceSha256") VALUES ('$evidence','$draft','$move','$contractId','$roomId',2026,$month,'$issuer','$now',1000,'{}','$evidenceHash');
+INSERT INTO "BuildingManagementFinalInvoiceIssueEvidence" ("Id","DraftInvoiceId","MoveOutRequestId","ContractId","RoomId","BillingYear","BillingMonth","PreparedByUserId","PreparedAtUtc","KnownBaseChargeTotal","EvidenceJson","EvidenceSha256") VALUES ('$evidence','$draft','$move','$contractId','$roomId',2026,$month,'$issuer','$now',1000,'$($evidenceJson.Replace("'", "''"))','$evidenceHash');
 INSERT INTO "BuildingManagementInvoiceIssuanceReviews" ("Id","StagedEvidenceId","DraftInvoiceId","MoveOutRequestId","ContractId","RoomId","BuildingId","EvidenceSha256","SubmittedByUserId","SubmittedAtUtc","SubmissionNote","Status") VALUES ('$review','$evidence','$draft','$move','$contractId','$roomId','$buildingId','$evidenceHash','$issuer','$now','Disposable design fixture',1);
 UPDATE "BuildingManagementInvoiceIssuanceReviews" SET "Status"=2, "ReviewedByUserId"='$adminId', "ReviewedAtUtc"='$now', "ReviewReason"='Disposable reviewed fixture' WHERE "Id"='$review';
 INSERT INTO "BuildingManagementIssuedInvoiceLedger" ("Id","DraftInvoiceId","StagedEvidenceId","ReviewTicketId","MoveOutRequestId","ContractId","RoomId","BuildingId","BillingYear","BillingMonth","InvoiceNumber","IssuedByUserId","IssuedAtUtc","DueDate","BaseAmount","AuxiliaryAmount","TotalAmount","EvidenceSha256","FinancialTermsJson","FinancialTermsSha256") VALUES ('$ledgerId','$draft','$evidence','$review','$move','$contractId','$roomId','$buildingId',2026,$month,'$number','$issuer','$issuedAt','$dueDate',1000,0,1000,'$evidenceHash','$termsSql','$termsHash');

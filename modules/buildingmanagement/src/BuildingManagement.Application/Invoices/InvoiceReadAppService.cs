@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
 using System.Threading.Tasks;
 using BuildingManagement.Buildings;
 using BuildingManagement.Contracts;
@@ -165,7 +166,7 @@ public class InvoiceReadAppService : ApplicationService, IInvoiceReadAppService
             }
             catch (Exception error) when (error is InvalidDataException or
                 EntityNotFoundException or KeyNotFoundException or
-                ArgumentException or InvalidOperationException)
+                ArgumentException or InvalidOperationException or JsonException)
             {
                 throw new InvalidDataException(
                     $"Issued invoice integrity verification failed for {row.Id}: " +

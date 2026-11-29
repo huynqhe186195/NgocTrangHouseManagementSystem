@@ -1,10 +1,37 @@
 [CmdletBinding()]
-param()
+param(
+    [string]$FlutterRoot = $env:FLUTTER_ROOT,
+    [string]$AndroidSdkRoot = $(if ($env:ANDROID_SDK_ROOT) { $env:ANDROID_SDK_ROOT } else { $env:ANDROID_HOME })
+)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-$root = (Resolve-Path 'D:\Dev\NgocTrangBuilding\Project\NgocTrangHouseManagementSystem').Path
-$adb = 'D:\Android\Sdk\platform-tools\adb.exe'
-$flutter = 'C:\Users\Huynq\flutter-3.50.0\bin\flutter.bat'
+$root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+
+function Resolve-ToolPath([string[]]$Candidates, [string]$CommandName, [string]$ToolName) {
+    $command = Get-Command $CommandName -ErrorAction SilentlyContinue
+    if ($command -and $command.Source) { return $command.Source }
+    foreach ($candidate in $Candidates) {
+        if ([string]::IsNullOrWhiteSpace($candidate)) { continue }
+        $resolved = Resolve-Path -LiteralPath $candidate -ErrorAction SilentlyContinue
+        if ($resolved) { return $resolved.Path }
+    }
+    throw "Unable to locate required $ToolName. Set the corresponding SDK environment variable or add $CommandName to PATH."
+}
+
+$adbCandidates = @(
+    if ($AndroidSdkRoot) { Join-Path $AndroidSdkRoot 'platform-tools\adb.exe' }
+    if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Android\Sdk\platform-tools\adb.exe' }
+)
+$adb = Resolve-ToolPath $adbCandidates 'adb' 'Android SDK adb'
+$flutterCandidates = @(
+    if ($FlutterRoot) { Join-Path $FlutterRoot 'bin\flutter.bat' }
+    if ($env:USERPROFILE) {
+        Get-ChildItem -LiteralPath $env:USERPROFILE -Directory -Filter 'flutter*' -ErrorAction SilentlyContinue |
+            Sort-Object Name -Descending |
+            ForEach-Object { Join-Path $_.FullName 'bin\flutter.bat' }
+    }
+)
+$flutter = Resolve-ToolPath $flutterCandidates 'flutter' 'Flutter SDK'
 $runId = ([Guid]::NewGuid().ToString('N')).Substring(0,12)
 # Generated only in this process; never printed, logged, or passed as an argument.
 # Lowercase letters and digits are intentionally used because Android keyevents
@@ -83,6 +110,22 @@ function Tap-Text([string]$Xml, [string]$Text) {
     }
     throw "UI text node not found: $Text"
 }
+function Tap-PasswordInput([string]$Xml) {
+    $document = [xml]$Xml
+    foreach ($node in $document.SelectNodes("//*")) {
+        if ($node.GetAttribute("class") -ne "android.widget.EditText" -or
+            $node.GetAttribute("password") -ne "true") {
+            continue
+        }
+        $bounds = [regex]::Matches($node.GetAttribute("bounds"), "\d+") | ForEach-Object Value
+        if ($bounds.Count -ne 4) { continue }
+        $x = [int](([int]$bounds[0] + [int]$bounds[2]) / 2)
+        $y = [int](([int]$bounds[1] + [int]$bounds[3]) / 2)
+        Invoke-Adb @("shell","input","tap",$x,$y)
+        return
+    }
+    throw 'Password input node not found in UI XML.'
+}
 function Send-Ascii([string]$Text) {
     foreach ($ch in $Text.ToCharArray()) {
         if ($ch -cmatch '[a-z]') {
@@ -130,7 +173,7 @@ try {
     Tap-UiClass $xml "android.widget.EditText" 0 $true
     Send-Ascii "tenant-a-$runId"
     $xml = Get-UiXml
-    Tap-UiClass $xml "android.widget.EditText" 1 $true
+    Tap-PasswordInput $xml
     Send-Ascii $password
     Start-Sleep -Seconds 1
     $xml = Get-UiXml
@@ -156,6 +199,19 @@ try {
     Invoke-Adb @('pull',$remote,$evidence)
     if (-not (Test-Path -LiteralPath $evidence)) { throw 'UI screenshot evidence was not created.' }
     Set-Content -LiteralPath $control -Value 'PASS' -Encoding utf8
+    if (-not $runnerProc.HasExited) {
+        if (-not $runnerProc.WaitForExit(660000)) {
+            throw 'P62 native runner did not finish after the UI gate acknowledged PASS.'
+        }
+    }
+    # Read the exit code only after a blocking wait. A refreshed Process object
+    # can expose an empty ExitCode briefly on Windows PowerShell even though the
+    # redirected runner logs already show that the child has finished.
+    $runnerProc.WaitForExit()
+    $runnerExitCode = [int]$runnerProc.ExitCode
+    if ($runnerExitCode -ne 0) {
+        throw "P62 native runner failed after the UI gate acknowledged PASS (exit code $runnerExitCode); see $runnerErr."
+    }
     Write-Output "P62 Mobile UI gate PASS. RunId=$runId Screenshot=$evidence RunnerLog=$runnerOut"
 } catch {
     Set-Content -LiteralPath $control -Value 'FAIL' -Encoding utf8

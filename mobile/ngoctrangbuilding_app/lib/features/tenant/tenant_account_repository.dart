@@ -36,13 +36,22 @@ class TenantAccountRepository {
   }
 
   Future<TenantMobileOverview> getAccount(String accountId) async {
-    if (accountId.trim().isEmpty || accountId.contains('/')) {
+    final normalizedId = accountId.trim();
+    if (normalizedId.isEmpty ||
+        normalizedId != accountId ||
+        normalizedId.contains('/') ||
+        normalizedId.contains('\\') ||
+        normalizedId.contains('?') ||
+        normalizedId.contains('#') ||
+        normalizedId.codeUnits.any((unit) => unit < 0x20 || unit == 0x7f)) {
       throw const ApiException(
         message: 'Tài khoản thuê được chọn không hợp lệ.',
         code: 'Common:InvalidRentalAccountId',
       );
     }
-    final payload = await _getJson('/api/mobile/rental-account/$accountId');
+    final payload = await _getJson(
+      '/api/mobile/rental-account/${Uri.encodeComponent(normalizedId)}',
+    );
     if (payload is! Map<String, dynamic>) {
       throw const ApiException(
         message: 'Máy chủ trả về phạm vi tài khoản thuê không hợp lệ.',

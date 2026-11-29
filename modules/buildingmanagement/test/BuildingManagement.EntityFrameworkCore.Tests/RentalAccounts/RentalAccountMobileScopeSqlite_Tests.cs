@@ -264,7 +264,7 @@ public sealed class RentalAccountMobileScopeSqlite_Tests
     }
 
     [Fact]
-    public async Task RACCOUNT10_GetMe_Uses_Only_Active_Accounts_For_Ambiguity()
+    public async Task RACCOUNT10_GetMe_Denies_Active_Link_To_Inactive_Account()
     {
         var fixture = await SeedAsync();
         await WithUnitOfWorkAsync(async () =>
@@ -281,7 +281,28 @@ public sealed class RentalAccountMobileScopeSqlite_Tests
         await WithUnitOfWorkAsync(async () =>
         {
             currentUser.Set(fixture.UserA);
-            Assert.Equal(fixture.AccountA, (await service.GetMeAsync()).Account.Id);
+            await Assert.ThrowsAsync<AbpAuthorizationException>(
+                () => service.GetMeAsync());
+        });
+    }
+
+    [Fact]
+    public async Task RACCOUNT11_SoftDeleted_Link_Is_Denied_Even_When_Still_Active()
+    {
+        var fixture = await SeedAsync();
+        await WithUnitOfWorkAsync(async () =>
+        {
+            var link = await _accountUsers.GetAsync(fixture.AccountUserA);
+            await _accountUsers.DeleteAsync(link, autoSave: true);
+        });
+
+        var service = CreateService(out var currentUser);
+        await WithUnitOfWorkAsync(async () =>
+        {
+            currentUser.Set(fixture.UserA);
+            await Assert.ThrowsAsync<AbpAuthorizationException>(
+                () => service.GetMeAsync());
+            Assert.Empty(await service.GetAccountsAsync());
         });
     }
 

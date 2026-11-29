@@ -38,7 +38,7 @@ public sealed class EfBuildingOperatorGrantAtomicMutationWriter :
     {
         Validate(trustedIssuerId, recipientUserId, buildingId);
         var now = _clock.GetUtcNow().UtcDateTime;
-        if (!expiresAtUtc.HasValue ||
+        if (now.Kind != DateTimeKind.Utc || !expiresAtUtc.HasValue ||
             expiresAtUtc.Value.Kind != DateTimeKind.Utc ||
             expiresAtUtc.Value <= now ||
             expiresAtUtc.Value > now.AddDays(365))
@@ -55,12 +55,27 @@ public sealed class EfBuildingOperatorGrantAtomicMutationWriter :
         {
             await EnsureIssuerGrantAsync(trustedIssuerId, buildingId, now);
 
+            // An expired grant is no longer effective, but the partial unique
+            // index still sees it until it is explicitly revoked. Close that
+            // historical row inside this same transaction before inserting the
+            // replacement grant.
+            var expired = await _db.Set<BuildingOperatorAccessGrant>()
+                .SingleOrDefaultAsync(row =>
+                    row.OperatorUserId == recipientUserId &&
+                    row.BuildingId == buildingId &&
+                    row.RevokedAtUtc == null &&
+                    row.ExpiresAtUtc.HasValue &&
+                    row.ExpiresAtUtc.Value <= now);
+            if (expired is not null)
+            {
+                expired.Revoke(trustedIssuerId, now);
+                await _db.SaveChangesAsync();
+            }
+
             var grant = BuildingOperatorAccessGrant.IssueStaff(
                 Guid.NewGuid(), recipientUserId, buildingId,
                 trustedIssuerId, now, expiresAtUtc);
             _db.Set<BuildingOperatorAccessGrant>().Add(grant);
-            // Partial unique index rejects two unrevoked (even expired)
-            // grants for the same recipient/building.
             await _db.SaveChangesAsync();
             if (owned is not null)
                 await owned.CommitAsync();

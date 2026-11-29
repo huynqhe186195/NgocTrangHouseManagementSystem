@@ -19,14 +19,20 @@ public sealed class ReportController : ControllerBase
     }
 
     [HttpGet("occupancy")]
-    public Task<OccupancyReportDto> GetOccupancyAsync(
+    public async Task<OccupancyReportDto> GetOccupancyAsync(
         [FromQuery] DateOnly from,
         [FromQuery] DateOnly to)
-        => _service.GetOccupancyAsync(from, to);
+    {
+        Response.Headers["Cache-Control"] = "no-store, private";
+        return await _service.GetOccupancyAsync(from, to);
+    }
 
     [HttpGet("contract-status")]
-    public Task<ContractStatusReportDto> GetContractStatusAsync(
+    public async Task<ContractStatusReportDto> GetContractStatusAsync(
         [FromQuery] DateOnly from,
         [FromQuery] DateOnly to)
-        => _service.GetContractStatusAsync(from, to);
+    {
+        Response.Headers["Cache-Control"] = "no-store, private";
+        return await _service.GetContractStatusAsync(from, to);
+    }
 }

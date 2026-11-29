@@ -56,7 +56,8 @@ public class MobileTenantAppService : ApplicationService, IMobileTenantAppServic
     {
         var identityUserId = GetIdentityUserId();
         var links = await _accountUserRepository.GetListAsync(
-            x => x.IdentityUserId == identityUserId && x.IsActive);
+            x => x.IdentityUserId == identityUserId &&
+                 x.IsActive && !x.IsDeleted);
         if (links.Count == 0)
         {
             return new List<TenantMobileAccountSummaryDto>();
@@ -65,6 +66,13 @@ public class MobileTenantAppService : ApplicationService, IMobileTenantAppServic
         var accountIds = links.Select(x => x.RentalAccountId).Distinct().ToArray();
         var accounts = await _accountRepository.GetListAsync(
             x => accountIds.Contains(x.Id) && x.IsActive);
+        if (accounts.Count != accountIds.Length)
+        {
+            // Never silently collapse an active identity link to an inactive
+            // account: doing so can make a multi-account user appear to have a
+            // single safe scope and select it implicitly.
+            throw Denied();
+        }
 
         return accounts
             .OrderBy(x => x.AccountNumber)
@@ -89,7 +97,7 @@ public class MobileTenantAppService : ApplicationService, IMobileTenantAppServic
         var accountUser = await _accountUserRepository.FirstOrDefaultAsync(
             x => x.IdentityUserId == identityUserId &&
                  x.RentalAccountId == accountId &&
-                 x.IsActive);
+                 x.IsActive && !x.IsDeleted);
         if (accountUser is null)
         {
             throw Denied();
@@ -109,15 +117,18 @@ public class MobileTenantAppService : ApplicationService, IMobileTenantAppServic
     {
         var identityUserId = GetIdentityUserId();
         var links = await _accountUserRepository.GetListAsync(
-            x => x.IdentityUserId == identityUserId && x.IsActive);
+            x => x.IdentityUserId == identityUserId &&
+                 x.IsActive && !x.IsDeleted);
         var accountIds = links.Select(x => x.RentalAccountId).Distinct().ToArray();
         var accounts = accountIds.Length == 0
             ? new List<RentalAccount>()
             : await _accountRepository.GetListAsync(
                 x => accountIds.Contains(x.Id) && x.IsActive);
 
-        if (accounts.Count == 0)
+        if (accounts.Count != accountIds.Length || accounts.Count == 0)
         {
+            // Never silently select the remaining live account when an active
+            // identity link points at a missing or inactive account.
             throw Denied();
         }
 
@@ -142,12 +153,42 @@ public class MobileTenantAppService : ApplicationService, IMobileTenantAppServic
         RentalAccountUser accountUser,
         RentalAccount account)
     {
-        var activeContract = (await _contractRepository.GetListAsync(
+        var activeContracts = (await _contractRepository.GetListAsync(
                 x => x.RentalAccountId == account.Id &&
-                     x.Status == ContractStatus.Active))
+                     x.Status == ContractStatus.Active &&
+                     !x.IsDeleted))
             .OrderByDescending(x => x.StartDate)
             .ThenByDescending(x => x.CreationTime)
-            .FirstOrDefault();
+            .ToArray();
+
+        Contract? activeContract = null;
+        Room? room = null;
+        Floor? floor = null;
+        Building? building = null;
+        foreach (var candidate in activeContracts)
+        {
+            var candidateRoom = await _roomRepository.FirstOrDefaultAsync(
+                x => x.Id == candidate.RoomId && !x.IsDeleted);
+            var candidateFloor = candidateRoom is null
+                ? null
+                : await _floorRepository.FirstOrDefaultAsync(
+                    x => x.Id == candidateRoom.FloorId && !x.IsDeleted);
+            var candidateBuilding = candidateFloor is null
+                ? null
+                : await _buildingRepository.FirstOrDefaultAsync(
+                    x => x.Id == candidateFloor.BuildingId && !x.IsDeleted);
+            if (candidateRoom is null || candidateFloor is null ||
+                candidateBuilding is null)
+            {
+                continue;
+            }
+
+            activeContract = candidate;
+            room = candidateRoom;
+            floor = candidateFloor;
+            building = candidateBuilding;
+            break;
+        }
 
         var currentUser = new TenantMobileUserDto
         {
@@ -164,28 +205,29 @@ public class MobileTenantAppService : ApplicationService, IMobileTenantAppServic
 
         if (activeContract is not null)
         {
-            var room = await _roomRepository.FirstOrDefaultAsync(
-                x => x.Id == activeContract.RoomId);
-            var floor = room is null
-                ? null
-                : await _floorRepository.FirstOrDefaultAsync(x => x.Id == room.FloorId);
-            var building = floor is null
-                ? null
-                : await _buildingRepository.FirstOrDefaultAsync(x => x.Id == floor.BuildingId);
-
-            // An account without a complete room graph is not a valid mobile lease.
             if (room is null || floor is null || building is null)
             {
                 throw Denied();
             }
 
+            // The room/floor/building graph was already resolved with
+            // soft-delete guards above. Reuse those values so a newer broken
+            // lease cannot shadow an older valid lease.
             var links = await _contractTenantRepository.GetListAsync(
-                x => x.ContractId == activeContract.Id);
+                x => x.ContractId == activeContract.Id && !x.IsDeleted);
             var tenantIds = links.Select(x => x.TenantId).Distinct().ToArray();
             var tenants = tenantIds.Length == 0
                 ? new List<Tenant>()
-                : await _tenantRepository.GetListAsync(x => tenantIds.Contains(x.Id));
+                : await _tenantRepository.GetListAsync(
+                    x => tenantIds.Contains(x.Id) && !x.IsDeleted);
             var tenantsById = tenants.ToDictionary(x => x.Id);
+            if (tenantsById.Count != tenantIds.Length)
+            {
+                // A live persisted membership link must not disappear from the
+                // response merely because its tenant row is missing/deleted.
+                throw Denied();
+            }
+
             if (accountUser.TenantId.HasValue &&
                 !tenantsById.ContainsKey(accountUser.TenantId.Value))
             {
@@ -198,7 +240,7 @@ public class MobileTenantAppService : ApplicationService, IMobileTenantAppServic
             {
                 if (!tenantsById.TryGetValue(link.TenantId, out var tenant))
                 {
-                    continue;
+                    throw Denied();
                 }
 
                 members.Add(new TenantMobileMemberDto

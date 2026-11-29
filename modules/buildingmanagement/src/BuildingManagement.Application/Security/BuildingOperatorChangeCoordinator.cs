@@ -59,7 +59,8 @@ public sealed class BuildingOperatorChangeCoordinator : ITransientDependency
     public async Task<Guid> AssignAsync(
         Guid buildingId, Guid recipientUserId, DateTime? expiresAtUtc)
     {
-        ValidateStaffExpiry(expiresAtUtc);
+        var now = _clock.GetUtcNow().UtcDateTime;
+        ValidateStaffExpiry(expiresAtUtc, now);
         var issuer = await CheckAsync(
             BuildingOperatorChangeKind.Assign, buildingId, recipientUserId);
         return await _writer.AssignAtomicallyAsync(
@@ -96,16 +97,15 @@ public sealed class BuildingOperatorChangeCoordinator : ITransientDependency
         return issuer.OperatorId;
     }
 
-    private void ValidateStaffExpiry(DateTime? expiresAtUtc)
+    private void ValidateStaffExpiry(DateTime? expiresAtUtc, DateTime nowUtc)
     {
         if (!expiresAtUtc.HasValue ||
             expiresAtUtc.Value.Kind != DateTimeKind.Utc)
             throw new AbpValidationException(
                 "Staff membership expiry must be a UTC timestamp.");
 
-        var now = _clock.GetUtcNow().UtcDateTime;
-        if (expiresAtUtc.Value <= now ||
-            expiresAtUtc.Value > now.AddDays(365))
+        if (expiresAtUtc.Value <= nowUtc ||
+            expiresAtUtc.Value > nowUtc.AddDays(365))
             throw new AbpValidationException(
                 "Staff membership expiry must be in the future and no more than 365 days away.");
     }

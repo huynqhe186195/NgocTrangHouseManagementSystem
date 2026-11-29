@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Threading.Tasks;
 using BuildingManagement.Mobile;
 using Microsoft.AspNetCore.Authorization;
@@ -23,12 +22,23 @@ public sealed class RentalAccountController : ControllerBase
     }
 
     [HttpGet]
-    public Task<List<TenantMobileAccountSummaryDto>> GetAccountsAsync()
-        => _service.GetAccountsAsync();
+    public async Task<IActionResult> GetAccountsAsync()
+    {
+        Response.Headers["Cache-Control"] = "no-store, private";
+        try
+        {
+            return Ok(await _service.GetAccountsAsync());
+        }
+        catch (AbpAuthorizationException)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden);
+        }
+    }
 
     [HttpGet("{accountId:guid}")]
     public async Task<IActionResult> GetAccountAsync(Guid accountId)
     {
+        Response.Headers["Cache-Control"] = "no-store, private";
         try
         {
             return Ok(await _service.GetAccountAsync(accountId));
@@ -46,6 +56,7 @@ public sealed class RentalAccountController : ControllerBase
     [HttpGet("me")]
     public async Task<IActionResult> GetMeAsync()
     {
+        Response.Headers["Cache-Control"] = "no-store, private";
         try
         {
             return Ok(await _service.GetMeAsync());

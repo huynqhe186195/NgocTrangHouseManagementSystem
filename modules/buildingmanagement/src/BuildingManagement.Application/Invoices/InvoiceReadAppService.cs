@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using BuildingManagement.Buildings;
@@ -27,6 +28,8 @@ public class InvoiceReadAppService : ApplicationService, IInvoiceReadAppService
 {
     private const int MaxPageSize = 100;
     private readonly IRepository<IssuedInvoiceLedgerRecord, Guid> _ledger;
+    private readonly IRepository<FinalInvoiceIssueEvidenceRecord, Guid> _evidence;
+    private readonly IRepository<InvoiceIssuanceReviewTicket, Guid> _reviews;
     private readonly IRepository<Contract, Guid> _contracts;
     private readonly IRepository<Room, Guid> _rooms;
     private readonly IRepository<Floor, Guid> _floors;
@@ -36,6 +39,8 @@ public class InvoiceReadAppService : ApplicationService, IInvoiceReadAppService
 
     public InvoiceReadAppService(
         IRepository<IssuedInvoiceLedgerRecord, Guid> ledger,
+        IRepository<FinalInvoiceIssueEvidenceRecord, Guid> evidence,
+        IRepository<InvoiceIssuanceReviewTicket, Guid> reviews,
         IRepository<Contract, Guid> contracts,
         IRepository<Room, Guid> rooms,
         IRepository<Floor, Guid> floors,
@@ -44,6 +49,8 @@ public class InvoiceReadAppService : ApplicationService, IInvoiceReadAppService
         IAsyncQueryableExecuter queryExecuter)
     {
         _ledger = ledger;
+        _evidence = evidence;
+        _reviews = reviews;
         _contracts = contracts;
         _rooms = rooms;
         _floors = floors;
@@ -58,17 +65,20 @@ public class InvoiceReadAppService : ApplicationService, IInvoiceReadAppService
         var authorized = await _access.GetAuthorizedBuildingIdsAsync(
             BuildingBusinessCapability.ReadInvoice);
         var scoped = await BuildScopedQueryAsync(authorized);
-        var total = await _queryExecuter.CountAsync(scoped);
-        var rows = await _queryExecuter.ToListAsync(scoped
-            .OrderByDescending(x => x.IssuedAtUtc)
-            .ThenBy(x => x.InvoiceNumber)
-            .Skip((page - 1) * pageSize)
-            .Take(pageSize));
+        var totalCount = await _queryExecuter.CountAsync(scoped);
+        var offset = checked((int)(((long)page - 1L) * pageSize));
+        var rows = await _queryExecuter.ToListAsync(
+            scoped
+                .OrderByDescending(x => x.IssuedAtUtc)
+                .ThenBy(x => x.InvoiceNumber)
+                .Skip(offset)
+                .Take(pageSize));
+        await VerifyRowsAsync(rows);
 
         return new InvoiceReadPageDto
         {
             Items = rows.Select(Map).ToArray(),
-            TotalCount = total,
+            TotalCount = totalCount,
             Page = page,
             PageSize = pageSize
         };
@@ -86,6 +96,7 @@ public class InvoiceReadAppService : ApplicationService, IInvoiceReadAppService
             scoped.Where(x => x.Id == id));
         if (row is null)
             throw new EntityNotFoundException(typeof(IssuedInvoiceLedgerRecord), id);
+        await VerifyRowsAsync(new[] { row });
         return Map(row);
     }
 
@@ -119,6 +130,7 @@ public class InvoiceReadAppService : ApplicationService, IInvoiceReadAppService
                    && !building.IsDeleted
                select new InvoiceReadRow
                {
+                   Ledger = ledger,
                    Id = ledger.Id,
                    InvoiceNumber = ledger.InvoiceNumber,
                    ContractId = contract.Id,
@@ -137,6 +149,29 @@ public class InvoiceReadAppService : ApplicationService, IInvoiceReadAppService
                    AuxiliaryAmount = ledger.AuxiliaryAmount,
                    TotalAmount = ledger.TotalAmount
                };
+    }
+
+    private async Task VerifyRowsAsync(IEnumerable<InvoiceReadRow> rows)
+    {
+        foreach (var row in rows)
+        {
+            try
+            {
+                var evidence = await _evidence.GetAsync(
+                    row.Ledger.StagedEvidenceId);
+                var review = await _reviews.GetAsync(
+                    row.Ledger.ReviewTicketId);
+                row.Ledger.VerifyStoredTerms(evidence, review);
+            }
+            catch (Exception error) when (error is InvalidDataException or
+                EntityNotFoundException or KeyNotFoundException or
+                ArgumentException or InvalidOperationException)
+            {
+                throw new InvalidDataException(
+                    $"Issued invoice integrity verification failed for {row.Id}: " +
+                    error.Message, error);
+            }
+        }
     }
 
     private static InvoiceReadDto Map(InvoiceReadRow row) => new()
@@ -166,10 +201,19 @@ public class InvoiceReadAppService : ApplicationService, IInvoiceReadAppService
         if (page < 1 || pageSize < 1 || pageSize > MaxPageSize)
             throw new AbpValidationException(
                 "Page must be positive and page size must be between 1 and 100.");
+
+        // Keep the offset calculation inside Int32 and return a protocol-level
+        // validation error instead of allowing an arithmetic overflow to become
+        // an unhandled HTTP 500.
+        var offset = ((long)page - 1L) * pageSize;
+        if (offset > int.MaxValue)
+            throw new AbpValidationException(
+                "The requested page is too large.");
     }
 
     private sealed class InvoiceReadRow
     {
+        public IssuedInvoiceLedgerRecord Ledger { get; init; } = null!;
         public Guid Id { get; init; }
         public string InvoiceNumber { get; init; } = string.Empty;
         public Guid ContractId { get; init; }

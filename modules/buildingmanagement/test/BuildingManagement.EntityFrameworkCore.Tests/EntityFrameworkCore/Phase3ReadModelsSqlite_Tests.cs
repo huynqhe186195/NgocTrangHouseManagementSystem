@@ -4,6 +4,7 @@ using System.Linq;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Threading.Tasks;
 using BuildingManagement.Buildings;
 using BuildingManagement.Contracts;
@@ -129,6 +130,8 @@ public sealed class Phase3ReadModelsSqlite_Tests
                 service.GetListAsync(1, 0));
             await Assert.ThrowsAsync<AbpValidationException>(() =>
                 service.GetListAsync(1, 101));
+            await Assert.ThrowsAsync<AbpValidationException>(() =>
+                service.GetListAsync(int.MaxValue, 100));
         });
     }
 
@@ -197,8 +200,8 @@ public sealed class Phase3ReadModelsSqlite_Tests
             // Included: open-ended and EndDate exactly at the local start.
             // Included: ActualEndedAt is inside the period even though EndDate
             // is before it, because ActualEndedAt has precedence.
-            Assert.Equal(3, building.TotalContracts);
-            Assert.Equal(3, building.Counts.Sum(x => x.Count));
+            Assert.Equal(4, building.TotalContracts);
+            Assert.Equal(4, building.Counts.Sum(x => x.Count));
         });
     }
 
@@ -222,6 +225,8 @@ public sealed class Phase3ReadModelsSqlite_Tests
     private InvoiceReadAppService CreateInvoiceService(Guid authorizedBuildingId)
         => new(
             _ledger,
+            _evidence,
+            _reviews,
             _contracts,
             _rooms,
             _floors,
@@ -395,6 +400,14 @@ public sealed class Phase3ReadModelsSqlite_Tests
                 new DateTime(2026, 2, 1), DateTimeKind.Utc),
                 ContractEndReason.EarlyTermination);
             await _contracts.InsertAsync(actualPrecedesEndDate, true);
+
+            var endsAfterPeriod = NewContract(Guid.NewGuid(), room,
+                "BOUNDARY-ACTUAL-AFTER", new DateTime(2025, 1, 1),
+                new DateTime(2025, 12, 31));
+            endsAfterPeriod.End(DateTime.SpecifyKind(
+                new DateTime(2026, 5, 1), DateTimeKind.Utc),
+                ContractEndReason.EarlyTermination);
+            await _contracts.InsertAsync(endsAfterPeriod, true);
         });
 
         return new ReportSeed(allowed, Guid.Empty);
@@ -441,7 +454,7 @@ public sealed class Phase3ReadModelsSqlite_Tests
             contractId, roomId, ordinal);
         await _evidence.InsertAsync(evidence, autoSave: true);
         var review = CreateReview(reviewId, evidenceId, draftId, moveOutId,
-            contractId, roomId, buildingId, evidence.EvidenceSha256);
+            contractId, roomId, buildingId, evidence.EvidenceSha256, ordinal);
         await _reviews.InsertAsync(review, autoSave: true);
 
         await _ledger.InsertAsync(NewLedger(id, contractId, roomId,
@@ -479,11 +492,107 @@ public sealed class Phase3ReadModelsSqlite_Tests
         Set(ledger, nameof(IssuedInvoiceLedgerRecord.BaseAmount), 1_000_000m);
         Set(ledger, nameof(IssuedInvoiceLedgerRecord.AuxiliaryAmount), 0m);
         Set(ledger, nameof(IssuedInvoiceLedgerRecord.TotalAmount), 1_000_000m);
-        Set(ledger, nameof(IssuedInvoiceLedgerRecord.EvidenceSha256), new string('a', 64));
-        Set(ledger, nameof(IssuedInvoiceLedgerRecord.FinancialTermsJson), "{}");
-        Set(ledger, nameof(IssuedInvoiceLedgerRecord.FinancialTermsSha256), new string('b', 64));
+        var evidenceHash = EvidenceHash(draftId, moveOutId, contractId, roomId,
+            billingMonth);
+        var termsJson = JsonSerializer.Serialize(new
+        {
+            DraftInvoiceId = draftId,
+            EvidenceSha256 = evidenceHash,
+            BaseAmount = 1_000_000m,
+            AuxiliaryAmount = 0m,
+            TotalAmount = 1_000_000m,
+            DueDate = new DateOnly(2026, Math.Min(12, billingMonth + 1), 1)
+                .ToString("yyyy-MM-dd"),
+            DueDatePolicyReference = "Disposable due date policy",
+            AuxiliaryFeePolicyReference = "Disposable no-charge policy",
+            AuxiliaryFeeDecision = 1,
+            AuxiliaryFeeReviewerId = issuerId,
+            AuxiliaryCharges = Array.Empty<object>()
+        });
+        Set(ledger, nameof(IssuedInvoiceLedgerRecord.EvidenceSha256), evidenceHash);
+        Set(ledger, nameof(IssuedInvoiceLedgerRecord.FinancialTermsJson), termsJson);
+        Set(ledger, nameof(IssuedInvoiceLedgerRecord.FinancialTermsSha256),
+            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(termsJson)))
+                .ToLowerInvariant());
         return ledger;
     }
+
+    private static string BuildEvidenceJson(
+        Guid draftId, Guid moveOutId, Guid contractId, Guid roomId,
+        int billingMonth)
+    {
+        var electricityRate = draftId;
+        var waterRate = moveOutId;
+        var electricityMeter = contractId;
+        var waterMeter = roomId;
+        var electricitySource = draftId;
+        var waterSource = moveOutId;
+        var recorded = new DateTime(2026, billingMonth,
+            DateTime.DaysInMonth(2026, billingMonth), 12, 0, 0,
+            DateTimeKind.Utc);
+        return JsonSerializer.Serialize(new
+        {
+            MoveOutRequestId = moveOutId,
+            DraftInvoiceId = draftId,
+            ContractId = contractId,
+            RoomId = roomId,
+            FinalBillingDate = new DateOnly(2026, billingMonth,
+                DateTime.DaysInMonth(2026, billingMonth)),
+            FullMonthRent = 999_000m,
+            KnownRentAndUtilities = 1_000_000m,
+            CapturedAtUtc = recorded,
+            Utilities = new[]
+            {
+                new
+                {
+                    UtilityType = 1,
+                    UtilityRateId = electricityRate,
+                    Quantity = 1m,
+                    UnitPrice = 500m,
+                    Amount = 500m,
+                    Sources = new[]
+                    {
+                        new
+                        {
+                            SourceId = electricitySource,
+                            UtilityMeterId = electricityMeter,
+                            SourceType = 1,
+                            RecordedDate = recorded,
+                            PreviousReading = 10m,
+                            CurrentReading = 11m
+                        }
+                    }
+                },
+                new
+                {
+                    UtilityType = 2,
+                    UtilityRateId = waterRate,
+                    Quantity = 0.5m,
+                    UnitPrice = 1_000m,
+                    Amount = 500m,
+                    Sources = new[]
+                    {
+                        new
+                        {
+                            SourceId = waterSource,
+                            UtilityMeterId = waterMeter,
+                            SourceType = 1,
+                            RecordedDate = recorded,
+                            PreviousReading = 20m,
+                            CurrentReading = 20.5m
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    private static string EvidenceHash(
+        Guid draftId, Guid moveOutId, Guid contractId, Guid roomId,
+        int billingMonth)
+        => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+            BuildEvidenceJson(draftId, moveOutId, contractId, roomId,
+                billingMonth)))).ToLowerInvariant();
 
     private static FinalInvoiceIssueEvidenceRecord CreateEvidence(
         Guid id, Guid draftId, Guid moveOutId, Guid contractId,
@@ -502,15 +611,24 @@ public sealed class Phase3ReadModelsSqlite_Tests
         Set(evidence, nameof(FinalInvoiceIssueEvidenceRecord.PreparedByUserId), Guid.NewGuid());
         Set(evidence, nameof(FinalInvoiceIssueEvidenceRecord.PreparedAtUtc), DateTime.UtcNow);
         Set(evidence, nameof(FinalInvoiceIssueEvidenceRecord.KnownBaseChargeTotal), 1_000_000m);
-        Set(evidence, nameof(FinalInvoiceIssueEvidenceRecord.EvidenceJson), "{}");
-        Set(evidence, nameof(FinalInvoiceIssueEvidenceRecord.EvidenceSha256), new string('a', 64));
+        var json = BuildEvidenceJson(draftId, moveOutId, contractId, roomId,
+            billingMonth);
+        Set(evidence, nameof(FinalInvoiceIssueEvidenceRecord.EvidenceJson), json);
+        Set(evidence, nameof(FinalInvoiceIssueEvidenceRecord.EvidenceSha256),
+            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(json)))
+                .ToLowerInvariant());
+        Set(evidence, nameof(FinalInvoiceIssueEvidenceRecord.PreparedAtUtc),
+            new DateTime(2026, billingMonth,
+                DateTime.DaysInMonth(2026, billingMonth), 6, 0, 0,
+                DateTimeKind.Utc));
         Set(evidence, nameof(Entity<Guid>.Id), id);
         return evidence;
     }
 
     private static InvoiceIssuanceReviewTicket CreateReview(
         Guid id, Guid evidenceId, Guid draftId, Guid moveOutId,
-        Guid contractId, Guid roomId, Guid buildingId, string hash)
+        Guid contractId, Guid roomId, Guid buildingId, string hash,
+        int billingMonth)
     {
         var review = (InvoiceIssuanceReviewTicket)Activator.CreateInstance(
             typeof(InvoiceIssuanceReviewTicket),
@@ -524,9 +642,17 @@ public sealed class Phase3ReadModelsSqlite_Tests
         Set(review, nameof(InvoiceIssuanceReviewTicket.BuildingId), buildingId);
         Set(review, nameof(InvoiceIssuanceReviewTicket.EvidenceSha256), hash);
         Set(review, nameof(InvoiceIssuanceReviewTicket.SubmittedByUserId), Guid.NewGuid());
-        Set(review, nameof(InvoiceIssuanceReviewTicket.SubmittedAtUtc), DateTime.UtcNow);
+        var submittedAt = new DateTime(2026, billingMonth,
+            DateTime.DaysInMonth(2026, billingMonth), 8, 0, 0,
+            DateTimeKind.Utc);
+        Set(review, nameof(InvoiceIssuanceReviewTicket.SubmittedAtUtc), submittedAt);
+        Set(review, nameof(InvoiceIssuanceReviewTicket.ReviewedByUserId), Guid.NewGuid());
+        Set(review, nameof(InvoiceIssuanceReviewTicket.ReviewedAtUtc),
+            submittedAt.AddHours(1));
+        Set(review, nameof(InvoiceIssuanceReviewTicket.ReviewReason),
+            "Disposable read-model review evidence");
         Set(review, nameof(InvoiceIssuanceReviewTicket.Status),
-            InvoiceIssuanceReviewStatus.Submitted);
+            InvoiceIssuanceReviewStatus.ReviewedForDesign);
         Set(review, nameof(Entity<Guid>.Id), id);
         return review;
     }

@@ -19,12 +19,18 @@ public sealed class InvoiceReadController : ControllerBase
     }
 
     [HttpGet]
-    public Task<InvoiceReadPageDto> GetListAsync(
+    public async Task<InvoiceReadPageDto> GetListAsync(
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 50)
-        => _service.GetListAsync(page, pageSize);
+    {
+        Response.Headers["Cache-Control"] = "no-store, private";
+        return await _service.GetListAsync(page, pageSize);
+    }
 
     [HttpGet("{id:guid}")]
-    public Task<InvoiceReadDto> GetAsync(Guid id)
-        => _service.GetAsync(id);
+    public async Task<InvoiceReadDto> GetAsync(Guid id)
+    {
+        Response.Headers["Cache-Control"] = "no-store, private";
+        return await _service.GetAsync(id);
+    }
 }

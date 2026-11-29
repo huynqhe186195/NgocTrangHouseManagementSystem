@@ -128,37 +128,40 @@ void main() {
     );
   });
 
-  test('rejects a selected account response with a different account id', () async {
-    final repository = TenantAccountRepository(
-      (_) async => <String, dynamic>{
-        'currentUser': <String, dynamic>{
-          'identityUserId': 'user-1',
-          'tenantId': null,
-          'displayName': null,
-          'accessRole': 'Viewer',
+  test(
+    'rejects a selected account response with a different account id',
+    () async {
+      final repository = TenantAccountRepository(
+        (_) async => <String, dynamic>{
+          'currentUser': <String, dynamic>{
+            'identityUserId': 'user-1',
+            'tenantId': null,
+            'displayName': null,
+            'accessRole': 'Viewer',
+          },
+          'account': <String, dynamic>{
+            'id': 'other-account',
+            'accountNumber': 'RA-X',
+            'displayName': 'Other account',
+            'isActive': true,
+          },
+          'activeContract': null,
+          'members': <dynamic>[],
         },
-        'account': <String, dynamic>{
-          'id': 'other-account',
-          'accountNumber': 'RA-X',
-          'displayName': 'Other account',
-          'isActive': true,
-        },
-        'activeContract': null,
-        'members': <dynamic>[],
-      },
-    );
+      );
 
-    await expectLater(
-      repository.getAccount('account-1'),
-      throwsA(
-        isA<ApiException>().having(
-          (error) => error.code,
-          'code',
-          'Common:RentalAccountSelectionMismatch',
+      await expectLater(
+        repository.getAccount('account-1'),
+        throwsA(
+          isA<ApiException>().having(
+            (error) => error.code,
+            'code',
+            'Common:RentalAccountSelectionMismatch',
+          ),
         ),
-      ),
-    );
-  });
+      );
+    },
+  );
 
   test('rejects malformed account list rows', () async {
     final repository = TenantAccountRepository(
@@ -167,10 +170,7 @@ void main() {
       ],
     );
 
-    await expectLater(
-      repository.getAccounts(),
-      throwsA(isA<ApiException>()),
-    );
+    await expectLater(repository.getAccounts(), throwsA(isA<ApiException>()));
   });
 
   test('preserves an empty active contract response', () async {

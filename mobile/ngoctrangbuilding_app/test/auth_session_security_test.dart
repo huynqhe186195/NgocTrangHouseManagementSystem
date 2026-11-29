@@ -484,23 +484,22 @@ Map<String, dynamic> _overviewJson(
   String id, {
   String? accountId,
   String identityId = 'user-1',
-}) =>
-    <String, dynamic>{
-      'currentUser': <String, dynamic>{
-        'identityUserId': identityId,
-        'tenantId': id,
-        'displayName': id,
-        'accessRole': 'PrimaryTenant',
-      },
-      'account': <String, dynamic>{
-        'id': accountId ?? id,
-        'accountNumber': 'RA-${accountId ?? id}',
-        'displayName': id,
-        'isActive': true,
-      },
-      'activeContract': null,
-      'members': <dynamic>[],
-    };
+}) => <String, dynamic>{
+  'currentUser': <String, dynamic>{
+    'identityUserId': identityId,
+    'tenantId': id,
+    'displayName': id,
+    'accessRole': 'PrimaryTenant',
+  },
+  'account': <String, dynamic>{
+    'id': accountId ?? id,
+    'accountNumber': 'RA-${accountId ?? id}',
+    'displayName': id,
+    'isActive': true,
+  },
+  'activeContract': null,
+  'members': <dynamic>[],
+};
 
 List<Map<String, dynamic>> _accountListJson(String id, [String? secondId]) =>
     <Map<String, dynamic>>[

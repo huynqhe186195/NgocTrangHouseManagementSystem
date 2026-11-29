@@ -174,7 +174,8 @@ class AppSession extends ChangeNotifier {
         final overview = await _tenantAccountRepository.getAccount(accountId);
         if (overview.currentUser.identityUserId != user?.id) {
           throw const ApiException(
-            message: 'Máy chủ trả về phạm vi không thuộc tài khoản đang đăng nhập.',
+            message:
+                'Máy chủ trả về phạm vi không thuộc tài khoản đang đăng nhập.',
             code: 'Common:RentalAccountIdentityMismatch',
           );
         }
@@ -241,7 +242,8 @@ class AppSession extends ChangeNotifier {
       final overview = await _tenantAccountRepository.getAccount(accountId);
       if (overview.currentUser.identityUserId != user?.id) {
         throw const ApiException(
-          message: 'Máy chủ trả về phạm vi không thuộc tài khoản đang đăng nhập.',
+          message:
+              'Máy chủ trả về phạm vi không thuộc tài khoản đang đăng nhập.',
           code: 'Common:RentalAccountIdentityMismatch',
         );
       }

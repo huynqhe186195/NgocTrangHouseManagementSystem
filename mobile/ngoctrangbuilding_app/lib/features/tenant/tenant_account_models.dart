@@ -15,9 +15,12 @@ class TenantMobileAccountSummary {
     final id = json['id'];
     final accountNumber = json['accountNumber'];
     final displayName = json['displayName'];
-    if (id is! String || id.trim().isEmpty ||
-        accountNumber is! String || accountNumber.trim().isEmpty ||
-        displayName is! String || displayName.trim().isEmpty) {
+    if (id is! String ||
+        id.trim().isEmpty ||
+        accountNumber is! String ||
+        accountNumber.trim().isEmpty ||
+        displayName is! String ||
+        displayName.trim().isEmpty) {
       throw const ApiException(
         message: 'Máy chủ trả về danh sách tài khoản thuê không hợp lệ.',
         code: 'Common:InvalidRentalAccountList',

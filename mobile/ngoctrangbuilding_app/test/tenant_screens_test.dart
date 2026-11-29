@@ -146,14 +146,12 @@ void main() {
               <String, dynamic>{
                 'id': 'account-1',
                 'accountNumber': 'RA-2026-VERY-LONG-ACCOUNT-NUMBER-001',
-                'displayName':
-                    'Phòng căn hộ có tên hiển thị rất dài tại Ngọc Trang Building',
+                'displayName': 'Phòng căn hộ có tên hiển thị rất dài tại Ngọc Trang Building',
               },
               <String, dynamic>{
                 'id': 'account-2',
                 'accountNumber': 'RA-2026-VERY-LONG-ACCOUNT-NUMBER-002',
-                'displayName':
-                    'Phòng căn hộ thứ hai có tên hiển thị rất dài tại Ngọc Trang Building',
+                'displayName': 'Phòng căn hộ thứ hai có tên hiển thị rất dài tại Ngọc Trang Building',
               },
             ];
           }
@@ -186,7 +184,6 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
-
 
   testWidgets('renders invoice API boundary without fabricated amount', (
     tester,

@@ -135,11 +135,7 @@ class _TenantAccountContent extends StatelessWidget {
             if (constraints.maxWidth < 420) {
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  cards[0],
-                  const SizedBox(height: 14),
-                  cards[1],
-                ],
+                children: [cards[0], const SizedBox(height: 14), cards[1]],
               );
             }
             return Row(
@@ -288,9 +284,13 @@ class _AccountChooserDropdown extends StatelessWidget {
                                 overflow: TextOverflow.ellipsis,
                               ),
                               trailing: selectedId == account.id
-                                  ? const Icon(Icons.check, color: AppTheme.blue)
+                                  ? const Icon(
+                                      Icons.check,
+                                      color: AppTheme.blue,
+                                    )
                                   : null,
-                              onTap: () => Navigator.of(context).pop(account.id),
+                              onTap: () =>
+                                  Navigator.of(context).pop(account.id),
                             ),
                           )
                           .toList(growable: false),
